@@ -58,7 +58,10 @@ les identités, signatures et fichiers sont illisibles : la sauvegarder, de pré
 ## Mode vision (IA, facultatif)
 
 Dans « Modifier », un moteur d'IA repère les zones à remplir : celles que l'identité choisie connaît sont remplies, les
-autres sont surlignées et se remplissent d'un clic (`Tab` passe à la suivante). Une signature n'est jamais posée sans clic.
+autres sont surlignées et se remplissent d'un clic (`Tab` passe à la suivante). Une case se coche et se décoche au clic, sa
+zone reste en place. Changer d'identité met à jour les zones sans nouvelle analyse. Une signature ou un paraphe n'est
+jamais posé sans clic ; le paraphe est dessiné avec les initiales du signataire, sauf si l'identité a une image nommée
+« paraphe ».
 « Fait à … » reçoit la ville de l'identité et « le … » la date du jour. Le nombre de tokens et le coût en dollars
 s'affichent après chaque analyse. Le coût est celui donné par le moteur (OpenRouter), sinon une estimation d'après le
 tarif du modèle : saisi dans « Compte » ou, à défaut, lu dans la liste publique d'OpenRouter, sans rien lui transmettre.

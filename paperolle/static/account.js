@@ -2,11 +2,8 @@
 import { actionButton, api, field, fill, h, toast } from "./ui.js";
 import { state } from "./app.js";
 import { enginePanel } from "./engine.js";
+import { PRESETS, topicOf } from "./identity.js";
 
-const PRESETS = {
-  person: ["Nom complet", "Adresse", "Code postal et ville", "Téléphone", "E-mail"],
-  company: ["Raison sociale", "Forme juridique", "SIRET", "N° TVA", "Adresse", "Code postal et ville", "Téléphone", "E-mail", "IBAN", "Représentant"],
-};
 const KINDS = { person: "Personne", company: "Société" };
 
 export const guarded = (action) => async (...args) => {
@@ -23,7 +20,7 @@ export function identitiesView(main) {
   };
   const create = (kind) => guarded(async () => {
     const { id } = await api("POST", "identities", {
-      name: kind === "person" ? "Moi" : "Ma société", kind, fields: PRESETS[kind].map((label) => ({ label, value: "" })),
+      name: kind === "person" ? "Moi" : "Ma société", kind, fields: PRESETS[kind].base.map((label) => ({ label, value: "" })),
     });
     await refresh(id);
   });
@@ -40,10 +37,22 @@ function identityCard(identity, refresh, open) {
     const row = h("div.pair",
       h("input.key", { value: label, maxLength: 60, placeholder: "Libellé", ariaLabel: "Libellé" }),
       h("textarea.val", { value, maxLength: 1000, rows: Math.min(4, value.split("\n").length), placeholder: "Valeur", ariaLabel: label || "Valeur" }),
-      h("button.icon", { type: "button", title: "Retirer", ariaLabel: `Retirer ${label}`, onclick: () => row.remove() }, "✕"));
+      h("button.icon", { type: "button", title: "Retirer", ariaLabel: `Retirer ${label}`, onclick: () => { row.remove(); suggest(); } }, "✕"));
     rows.append(row);
+    return row;
+  };
+  // Informations courantes que cette identité n'a pas encore.
+  const missing = h("div.chips");
+  const suggest = () => {
+    const known = new Set([...rows.children].map((r) => topicOf(r.querySelector(".key").value)));
+    const { base, more } = PRESETS[identity.kind];
+    missing.replaceChildren(...[...base, ...more].filter((label) => !known.has(topicOf(label))).map((label) => h("button", {
+      type: "button", onclick: () => { addRow({ label, value: "" }).querySelector(".val").focus(); suggest(); },
+    }, `+ ${label}`)));
   };
   identity.fields.forEach(addRow);
+  rows.addEventListener("change", suggest);
+  suggest();
 
   const clean = h("input", { type: "checkbox", checked: true });
   const upload = h("input", {
@@ -70,8 +79,9 @@ function identityCard(identity, refresh, open) {
     h("summary", h("strong", identity.name), h("span.muted", KINDS[identity.kind]),
       identity.images.length > 0 && h("img", { src: `/api/images/${identity.images[0].id}`, alt: "" })),
     field("Nom de l'identité", name), rows,
-    h("button.link", { onclick: () => addRow({ label: "", value: "" }) }, "+ Ajouter une information"),
+    h("button.link", { onclick: () => addRow({ label: "", value: "" }) }, "+ Autre information"), missing,
     h("h3", "Signatures, tampons, logos"),
+    h("p.muted.small", "Le paraphe est dessiné avec les initiales du signataire. Pour utiliser le vôtre, ajoutez une image nommée « paraphe »."),
     h("div.signatures", identity.images.map((image) => h("figure",
       h("img", { src: `/api/images/${image.id}`, alt: image.name }), h("figcaption", image.name),
       h("button.icon", {

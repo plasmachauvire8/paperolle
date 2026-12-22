@@ -20,7 +20,12 @@ PRESETS = [
      "url": "https://generativelanguage.googleapis.com/v1beta/openai"},
     {"id": "openrouter", "name": "OpenRouter", "format": "openai", "url": "https://openrouter.ai/api/v1"},
 ]
-KINDS = ["text", "check", "date", "place", "signature"]
+KINDS = ["text", "check", "date", "place", "signature", "initials"]
+# Sens d'une zone, pour la remplir avec une autre identité sans nouvelle analyse. Mêmes noms dans identity.js.
+TOPICS = ["none", "signer_name", "person_name", "title", "birth_name", "birth_date", "birth_place", "nationality",
+          "occupation", "marital_status", "id_number", "company_name", "legal_form", "share_capital", "siret", "rcs",
+          "vat", "activity_code", "representative", "representative_role", "address", "postcode_city", "phone", "email",
+          "iban", "bic"]
 PARTS = ["all", "postcode", "city", "first_name", "last_name", "day", "month", "year", "year_end"]
 MAX_REPLY = 4 * 1024 * 1024
 # Liste publique des tarifs, lue sans jeton et sans rien transmettre. Nom du fournisseur dans cette liste :
@@ -31,11 +36,12 @@ SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["zones"],
     "properties": {"zones": {"type": "array", "items": {
         "type": "object", "additionalProperties": False,
-        "required": ["kind", "label", "field", "part", "x0", "y0", "x1", "y1"],
+        "required": ["kind", "label", "field", "topic", "part", "x0", "y0", "x1", "y1"],
         "properties": {
             "kind": {"type": "string", "enum": KINDS},
             "label": {"type": "string"},
             "field": {"type": "integer"},
+            "topic": {"type": "string", "enum": TOPICS},
             "part": {"type": "string", "enum": PARTS},
             **{k: {"type": "integer"} for k in ("x0", "y0", "x1", "y1")},
         }}}},
@@ -50,11 +56,17 @@ rempli et ce qui est réservé à l'administration ou à une autre partie.
 Pour chaque zone :
 - kind : "text" (à écrire), "check" (case à cocher), "date" (date du jour, à la signature : « Le … », « Fait le … »,
   « Date : … » près de la signature ; une date de naissance, d'effet ou d'échéance est "text"), "place" (lieu de
-  signature : « Fait à … », « À …, le … » ; un lieu de naissance est "text"), "signature" (signature, paraphe ou
-  tampon). « Fait à …, le … » donne deux zones : "place" puis "date".
+  signature : « Fait à … », « À …, le … » ; un lieu de naissance est "text"), "signature" (signature ou
+  tampon), "initials" (paraphe ou initiales). « Fait à …, le … » donne deux zones : "place" puis "date".
 - label : nom court de l'information attendue, en français.
-- field : numéro de l'information de l'identité qui convient exactement, sinon -1. Dans le doute, -1. Toujours -1
-  si la zone concerne une autre personne que le signataire.
+- field : numéro de l'information de l'identité qui a le même sens, même si le libellé diffère (« Dénomination » ou
+  « La société … » : raison sociale ; « Représentée par » ou « Agissant par » : représentant ; « Siège » : adresse),
+  sinon -1. Toujours -1 si la zone concerne une autre partie que le signataire.
+- topic : sens de la zone, même si l'identité n'a pas cette information et même si elle ne convient pas à son type
+  (« Raison sociale » reste "company_name" quand le signataire est une personne). "signer_name" : nom du signataire,
+  personne ou société (« Nom ou raison sociale », « Le client : … ») ; "person_name" : nom ou prénom d'une personne ;
+  "representative" : personne qui représente la société ; "representative_role" : sa qualité ; "address" : adresse ou
+  siège ; "postcode_city" : code postal, ville. "none" pour tout autre sens ou si la zone concerne une autre partie.
 - part : "all" en général ; "postcode", "city", "first_name" ou "last_name" si la zone n'attend que cette partie.
   Pour une date en plusieurs cases (« __ / __ / ____ »), une zone par case : "day", "month", "year", ou "year_end" si
   « 20 » est déjà imprimé et qu'il ne manque que les deux derniers chiffres.
@@ -62,7 +74,7 @@ Pour chaque zone :
   libre (après le libellé, au-dessus de la ligne ou des pointillés), sans recouvrir de texte imprimé.
 
 Les positions du texte fournies sont exactes : sers-t'en pour placer les rectangles.
-Réponds uniquement par un objet JSON : {"zones": [{"kind", "label", "field", "part", "x0", "y0", "x1", "y1"}]}."""
+Réponds uniquement par un objet JSON : {"zones": [{"kind", "label", "field", "topic", "part", "x0", "y0", "x1", "y1"}]}."""
 
 
 class AiError(Exception):
@@ -311,11 +323,12 @@ def parse_zones(answer: str, page: dict) -> list[dict]:
         # Écrit ainsi, le test écarte aussi NaN.
         if not (xs[1] - xs[0] >= 3 and ys[1] - ys[0] >= 3):
             continue
-        kind, part = zone.get("kind"), zone.get("part")
+        kind, part, topic = zone.get("kind"), zone.get("part"), zone.get("topic")
         kind = kind if kind in KINDS else "text"
         result.append({
             "kind": kind, "label": str(zone.get("label") or "À remplir")[:80],
             "field": field if kind == "text" and 0 <= field < len(page["labels"]) else -1,
+            "topic": topic if kind == "text" and topic in TOPICS else "none",
             "part": part if part in PARTS else "all",
             "x0": xs[0], "y0": ys[0], "x1": xs[1], "y1": ys[1],
         })

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from paperolle import ai
 
 PAGE = {"image": "/9j/", "width": 900, "height": 1200, "texts": "10,10,50,20 Nom :", "labels": ["Nom complet"], "kind": "person"}
-ZONE = {"kind": "text", "label": "Nom", "field": 0, "part": "all", "x0": 60, "y0": 5, "x1": 300, "y1": 25}
+ZONE = {"kind": "text", "label": "Nom", "field": 0, "topic": "person_name", "part": "all", "x0": 60, "y0": 5, "x1": 300, "y1": 25}
 
 
 @pytest.fixture
@@ -225,3 +225,9 @@ def test_missing_price_is_completed_once(client, monkeypatch):
     assert client.post("/api/ai/price").json() == {"price_in": 4, "price_out": 20}
     client.put("/api/ai", json=body | {"price_in": 1, "price_out": 2})
     assert client.post("/api/ai/price").json() == {"price_in": 1, "price_out": 2}
+
+
+def test_topic_is_kept_only_for_known_text_zones():
+    zones = [ZONE | {"field": -1, "topic": "representative"}, ZONE | {"topic": "inconnu"}, ZONE | {"kind": "initials"}]
+    found = ai.parse_zones(json.dumps({"zones": zones}), PAGE)
+    assert [(z["kind"], z["topic"]) for z in found] == [("text", "representative"), ("text", "none"), ("initials", "none")]

@@ -153,6 +153,8 @@ aside .columns { grid-template-columns: 1fr 1fr; gap: 0 .6rem; }
 .zone-label { min-width: 0; padding: 0 .3em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.1; font-weight: 600; color: #5c2400; }
 .item.zone.kind-check .zone-label { display: none; }
 .item.zone .handle.rotate { display: none; }
+.item.zone.done { background: #0b6e5b1a; border: 1px solid #0b6e5b88; }
+.item.zone .mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); line-height: 1.2; pointer-events: none; }
 .item.text { min-height: 1.2em; }
 .vision .small { font-size: .82rem; margin: .3rem 0; }
 .remaining { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .6rem; padding: .5rem .7rem; border: 2px dashed #d35400; border-radius: 8px; background: #ffe14d; color: #5c2400; }

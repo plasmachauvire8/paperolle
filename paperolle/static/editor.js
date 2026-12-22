@@ -8,11 +8,13 @@ import { drawPage, isPdf, lazy, openPdf } from "./pdf.js";
 import { closeFiles, drawTabs, state } from "./app.js";
 import { canStore, keep } from "./files.js";
 import { dropZone, offerConversion } from "./tools.js";
-import { cityOf, findZones, partOf, today } from "./vision.js";
+import { drawInitials, initialsOf, valueFor } from "./identity.js";
+import { findZones } from "./vision.js";
 
 const FONTS = { sans: "Sans", bold: "Sans gras", serif: "Serif", mono: "Machine à écrire", hand: "Manuscrit" };
 const documents = new WeakMap(); // fichier → modifications en cours
 const assets = []; // images disponibles : {url, blob, ratio}
+const drawn = new Map(); // initiales → paraphe dessiné (indice dans assets)
 const style = { font: "sans", size: 12, color: "#000000" }; // dernier style utilisé
 let zoom = 1;
 let identityId = null;
@@ -164,6 +166,7 @@ function mount(main, doc, signal) {
     Object.assign(node.style, { left: `${item.x * scale}px`, top: `${item.y * scale}px`, transform: `rotate(${item.angle}deg)` });
     if (item.type !== "text") Object.assign(node.style, { width: `${item.w * scale}px`, height: `${item.h * scale}px` });
     else node.style.fontSize = `${item.size * scale}px`;
+    if (item.checked) node.querySelector(".mark").style.fontSize = `${markOf(item).size * scale}px`;
   }
 
   /** Change la taille en gardant le coin haut gauche (tourné) à sa place. */
@@ -193,9 +196,15 @@ function mount(main, doc, signal) {
     if (item.type === "image") node.append(h("img", { src: assets[item.asset].url, alt: "", draggable: false }));
     else if (item.type === "zone") {
       node.classList.add(`kind-${item.kind}`);
-      node.title = `À remplir : ${item.label}`;
-      node.setAttribute("role", "button");
-      node.setAttribute("aria-label", node.title);
+      const check = item.kind === "check";
+      node.title = check ? `${item.checked ? "Décocher" : "Cocher"} : ${item.label}` : `À remplir : ${item.label}`;
+      node.setAttribute("role", check ? "checkbox" : "button");
+      if (check) node.setAttribute("aria-checked", String(Boolean(item.checked)));
+      node.setAttribute("aria-label", check ? item.label : node.title);
+      if (item.checked) {
+        node.classList.add("done");
+        node.append(h("span.mark", { style: { fontFamily: `ppl-${item.font}`, color: item.color } }, "X"));
+      }
       node.append(h("span.zone-label", { style: { fontSize: `${Math.min(13, Math.max(7, item.h * scale * 0.62))}px` } }, item.label));
       node.edit = () => fillZone(page, item, swap).catch((e) => toast(e.message, true));
     } else {
@@ -306,57 +315,128 @@ function mount(main, doc, signal) {
 
   /** Texte posé dans une zone : taille réduite s'il le faut, aligné à gauche et centré en hauteur. */
   function textIn(zone, value, more = {}) {
+    const { font = style.font, color = style.color, max = 12, ...rest } = more;
     let text = value;
     if (zone.h < 2.4 * 8) text = text.replace(/\s*\n\s*/g, ", ");
     const lines = text.split("\n");
-    ruler.font = `100px ppl-${style.font}`;
+    ruler.font = `100px ppl-${font}`;
     const widest = Math.max(1, ...lines.map((line) => ruler.measureText(line).width / 100));
-    const limit = Math.min(12, zone.h / (1.2 * lines.length), (zone.w - 2) / widest);
-    return { type: "text", text, font: style.font, color: style.color, size: Math.max(6, Math.floor(limit * 2) / 2),
-      x: zone.x, y: zone.y, w: zone.w, h: zone.h, angle: zone.angle, zone, ...more };
+    const limit = Math.min(max, zone.h / (1.2 * lines.length), (zone.w - 2) / widest);
+    return { type: "text", text, font, color, size: Math.max(6, Math.floor(limit * 2) / 2),
+      x: zone.x, y: zone.y, w: zone.w, h: zone.h, angle: zone.angle, zone, ...rest };
   }
 
-  function settle(page, node, center = false) {
+  /** Croix d'une case cochée, telle qu'enregistrée dans le PDF : centrée dans sa zone. */
+  function markOf(zone) {
+    const { zone: _, ...mark } = textIn(zone, "X", { font: zone.font, color: zone.color, max: 60 });
+    mark.w = (ruler.measureText("X").width / 100) * mark.size;
+    mark.h = 1.2 * mark.size;
+    return { ...mark, x: zone.x + (zone.w - mark.w) / 2, y: zone.y + (zone.h - mark.h) / 2 };
+  }
+
+  function settle(page, node) {
     const { item } = node;
     const { zone } = item;
     const { scale } = nodes.get(page.index);
     measure(item, node, scale);
-    const [dx, dy] = center ? [0, 0] : turn((item.w - zone.w) / 2 + 1, 0, item.angle);
+    const [dx, dy] = turn((item.w - zone.w) / 2 + 1, 0, item.angle);
     item.x = zone.x + zone.w / 2 + dx - item.w / 2;
     item.y = zone.y + zone.h / 2 + dy - item.h / 2;
     place(item, node, scale);
   }
 
   async function fillZone(page, zone, swap) {
-    if (zone.kind === "signature") {
-      const image = identity?.images[0];
-      if (!image) throw new Error("L'identité choisie n'a pas de signature : ajoutez-la dans « Identités ».");
-      const asset = await loadImage(image);
+    if (zone.kind === "signature" || zone.kind === "initials") {
+      const asset = await (zone.kind === "initials" ? loadInitials() : loadSignature());
       if (!page.items.includes(zone)) return;
-      const { ratio } = assets[asset];
-      const w = Math.min(zone.w, zone.h * ratio);
-      const hgt = w / ratio;
       remember();
-      const node = swap({ type: "image", asset, w, h: hgt, angle: zone.angle,
-        x: zone.x + (zone.w - w) / 2, y: zone.y + (zone.h - hgt) / 2 });
-      node.focus({ preventScroll: true });
+      swap(imageIn(zone, asset)).focus({ preventScroll: true });
       return;
     }
     remember();
-    const value = { check: "X", date: today(zone.part), place: identity ? cityOf(identity) : "" }[zone.kind] || "";
-    const node = swap(textIn(zone, value));
-    settle(page, node, zone.kind === "check");
+    if (zone.kind === "check") { // la zone reste en place : un nouveau clic décoche
+      Object.assign(zone, { checked: !zone.checked, touched: true, font: style.font, color: style.color });
+      const node = swap(zone);
+      select(page, zone, node);
+      node.focus({ preventScroll: true });
+      return;
+    }
+    const value = valueFor(identity, zone);
+    const node = swap(textIn(zone, value, value ? { auto: true } : {}));
+    settle(page, node);
     select(page, node.item, node);
-    if (zone.kind === "check") node.focus({ preventScroll: true });
-    else node.edit(false);
+    node.edit(false);
+  }
+
+  function imageIn(zone, asset) {
+    const { ratio } = assets[asset];
+    // Un paraphe posé sur une simple ligne dépasse au-dessus, comme à la main.
+    const room = zone.kind === "initials" ? Math.max(zone.h, 28) : zone.h;
+    const w = Math.min(zone.w, room * ratio);
+    const hgt = w / ratio;
+    const [dx, dy] = turn(0, Math.min(0, (zone.h - hgt) / 2), zone.angle);
+    return { type: "image", asset, w, h: hgt, angle: zone.angle, x: zone.x + (zone.w - w) / 2 + dx, y: zone.y + (zone.h - hgt) / 2 + dy };
+  }
+
+  const isInitials = (image) => /paraphe|initiale/i.test(image.name);
+
+  async function loadSignature() {
+    const image = identity?.images.find((i) => !isInitials(i));
+    if (!image) throw new Error("L'identité choisie n'a pas de signature : ajoutez-la dans « Identités ».");
+    return loadImage(image);
+  }
+
+  /** Paraphe : image de l'identité nommée « paraphe », sinon les initiales du signataire. */
+  async function loadInitials() {
+    const image = identity?.images.find(isInitials);
+    if (image) return loadImage(image);
+    const letters = identity ? initialsOf(identity) : "";
+    if (!letters) throw new Error(`Indiquez le ${identity?.kind === "company" ? "représentant" : "nom complet"} dans « Identités » pour créer le paraphe.`);
+    if (!drawn.has(letters)) drawn.set(letters, await addAsset(await drawInitials(letters)));
+    return drawn.get(letters);
+  }
+
+  const initialsZones = () => doc.pages.flatMap((p) => p.items).filter((i) => i.type === "zone" && i.kind === "initials");
+
+  async function initialAll() {
+    const asset = await loadInitials();
+    remember();
+    for (const page of doc.pages) {
+      page.items = page.items.map((i) => (i.type === "zone" && i.kind === "initials" ? imageIn(i, asset) : i));
+      drawItems(page);
+    }
+    select(null);
+  }
+
+  /** Identité changée ou complétée : les zones encore vides ou remplies automatiquement suivent. */
+  function refill() {
+    const before = snapshot();
+    let changed = false;
+    for (const page of doc.pages) {
+      const fresh = new Set();
+      page.items = page.items.map((item) => {
+        const zone = item.type === "zone" ? item : item.auto && item.zone;
+        if (!zone || !["text", "place"].includes(zone.kind)) return item;
+        const value = valueFor(identity, zone);
+        const next = value ? textIn(zone, value, { auto: true, font: item.font, color: item.color }) : zone;
+        if (next === item || next.text === item.text) return item;
+        fresh.add(next);
+        return next;
+      });
+      if (!fresh.size) continue;
+      changed = true;
+      drawItems(page);
+      for (const node of nodes.get(page.index).layer.children) if (fresh.has(node.item) && node.item.type === "text") settle(page, node);
+    }
+    if (changed) { remember(before); select(null); }
   }
 
   function nextZone(step = 1) {
-    const all = [...stage.querySelectorAll(".item.zone, .item.editing, .item.selected")];
+    const all = [...stage.querySelectorAll(".item.zone:not(.done), .item.editing, .item.selected")];
     const from = all.findIndex((n) => n.matches(".editing, .selected"));
     const order = step > 0 ? [...all.slice(from + 1), ...all.slice(0, from + 1)]
       : [...all.slice(0, Math.max(from, 0)).reverse(), ...all.slice(Math.max(from, 0)).reverse()];
-    const target = order.find((n) => n.matches(".zone") && !n.matches(".selected")) || order.find((n) => n.matches(".zone"));
+    const target = order.find((n) => n.matches(".zone:not(.done, .selected)")) || order.find((n) => n.matches(".zone:not(.done)"));
     document.activeElement?.blur?.();
     if (!target) return;
     target.scrollIntoView({ block: "center", inline: "nearest" });
@@ -369,6 +449,7 @@ function mount(main, doc, signal) {
     const chosen = identity;
     if (!chosen) throw new Error("Créez d'abord une identité.");
     document.activeElement?.blur?.();
+    doc.identityId = chosen.id;
     const filled = chosen.fields.filter((f) => f.value && f.label);
     const queue = (onlyVisible ? [visiblePage()] : [...doc.pages]).map((p) => ({ ...p }));
     if (queue.length > 10 && !confirm(`Envoyer ${queue.length} pages au moteur IA ?`)) return;
@@ -396,14 +477,13 @@ function mount(main, doc, signal) {
           if (signal.aborted || !page) continue;
           if (!saved) { remember(); saved = true; }
           // Une nouvelle analyse remplace la précédente, sauf ce qui a été écrit ou corrigé à la main.
-          page.items = page.items.filter((i) => i.type !== "zone" && !i.auto);
+          page.items = page.items.filter((i) => (i.type !== "zone" || i.touched) && !i.auto);
           const taken = [...page.items];
           for (const { field: index, part, ...rest } of zones) {
-            const zone = { type: "zone", part, ...rest };
+            const zone = { type: "zone", part, source: filled[index]?.label, ...rest };
             const [cx, cy] = [zone.x + zone.w / 2, zone.y + zone.h / 2];
             if (taken.some((i) => Math.abs(i.x + i.w / 2 - cx) < (i.w + zone.w) / 3 && Math.abs(i.y + i.h / 2 - cy) < (i.h + zone.h) / 3)) continue;
-            const value = rest.kind === "date" ? today(part) : rest.kind === "place" ? cityOf(chosen)
-              : index >= 0 ? partOf(filled[index].value, part) : "";
+            const value = valueFor(chosen, zone);
             page.items.push(value ? textIn(zone, value, { auto: true }) : zone);
             if (value) placed++; else left++;
           }
@@ -422,6 +502,7 @@ function mount(main, doc, signal) {
     if (signal.aborted) return;
     drawCost();
     select(null);
+    if (identity !== chosen) refill(); // identité changée pendant l'analyse
     if (errors.length) toast(`${errors.length} page(s) non analysée(s) : ${errors[0]}`, true);
     if (errors.length < total) toast(placed + left ? `${placed} champ(s) rempli(s), ${left} à compléter. Vérifiez avant d'enregistrer.` : "Aucune zone à remplir trouvée.");
   }
@@ -443,7 +524,7 @@ function mount(main, doc, signal) {
 
   const remaining = h("div.remaining", { hidden: true });
   const countZones = () => {
-    const count = stage.querySelectorAll(".item.zone").length;
+    const count = stage.querySelectorAll(".item.zone:not(.done)").length;
     remaining.hidden = !count;
     remaining.replaceChildren(h("strong", `${count} zone${count > 1 ? "s" : ""} à remplir`),
       h("button", { type: "button", onclick: () => nextZone() }, "Suivante"));
@@ -520,8 +601,11 @@ function mount(main, doc, signal) {
     }
     const { page, item, node } = selected;
     if (item.type === "zone") {
-      return props.replaceChildren(h("p", "À remplir : ", h("strong", item.label)),
-        h("div.actions", h("button", { onclick: () => node.edit() }, "Remplir"),
+      const check = item.kind === "check";
+      const others = item.kind === "initials" ? initialsZones().length : 0;
+      return props.replaceChildren(h("p", check ? "Case : " : "À remplir : ", h("strong", item.label)),
+        h("div.actions", h("button", { onclick: () => node.edit() }, check ? (item.checked ? "Décocher" : "Cocher") : "Remplir"),
+          others > 1 && h("button", { onclick: () => initialAll().catch((e) => toast(e.message, true)) }, `Parapher les ${others} zones`),
           h("button.danger", { onclick: removeSelected }, "Retirer la zone")));
     }
     const update = (key, value) => {
@@ -558,23 +642,38 @@ function mount(main, doc, signal) {
 
   async function drawVault() {
     const list = await api("GET", "identities");
-    if (signal.aborted) return;
+    if (!signal.aborted) showVault(list);
+  }
+
+  function showVault(list) {
     if (!list.length) {
       return vault.replaceChildren(h("p.muted", "Enregistrez vos coordonnées et votre signature pour les insérer d'un clic."),
         h("a", { href: "#identities" }, "Créer une identité"));
     }
-    const chosen = list.find((i) => i.id === identityId) || list[0];
+    const chosen = list.find((i) => i.id === doc.identityId) || list.find((i) => i.id === identityId) || list[0];
     identity = chosen;
+    // Document déjà rempli avec une autre identité, ou avec celle-ci avant sa modification.
+    const content = JSON.stringify([chosen.id, chosen.fields]);
+    if (doc.identity && doc.identity !== content) refill();
+    doc.identity = content;
     const filled = chosen.fields.filter((f) => f.value);
+    // Le paraphe dessiné s'ajoute aux images, sauf si l'identité a le sien.
+    const initials = !chosen.images.some(isInitials) && initialsOf(chosen) && h("button", {
+      title: "Insérer le paraphe",
+      onclick: async () => {
+        try { insertImage(await loadInitials(), 60); } catch (e) { toast(e.message, true); }
+      },
+    });
+    if (initials) loadInitials().then((asset) => initials.replaceChildren(h("img", { src: assets[asset].url, alt: "Paraphe" }))).catch(() => {});
     vault.replaceChildren(
-      h("select", { ariaLabel: "Identité", onchange: (e) => { identityId = +e.target.value; drawVault(); } },
+      h("select", { ariaLabel: "Identité", onchange: (e) => { identityId = doc.identityId = +e.target.value; showVault(list); } },
         list.map((i) => h("option", { value: i.id, selected: i === chosen }, i.name))),
       h("div.signatures", chosen.images.map((image) => h("button", {
         title: `Insérer « ${image.name} »`,
         onclick: async () => {
           try { insertImage(await loadImage(image)); } catch (e) { toast(e.message, true); }
         },
-      }, h("img", { src: `/api/images/${image.id}`, alt: image.name })))),
+      }, h("img", { src: `/api/images/${image.id}`, alt: image.name }))), initials),
       h("div.chips", filled.map((f) => h("button", { title: f.value, onclick: () => insertText(f.value) }, f.label)),
         filled.length > 1 && h("button", { onclick: () => insertText(filled.map((f) => f.value).join("\n")) }, "Tout")));
   }
@@ -585,7 +684,7 @@ function mount(main, doc, signal) {
     const used = [...new Set(doc.pages.flatMap((p) => p.items).filter((i) => i.type === "image").map((i) => i.asset))];
     const pages = doc.pages.map((p) => ({
       index: p.index, rotate: p.rotate,
-      items: p.items.filter((i) => i.type !== "zone").map(({ zone, auto, ...i }) => (i.type === "image" ? { ...i, file: used.indexOf(i.asset) + 1 } : i)),
+      items: p.items.filter((i) => i.type !== "zone" || i.checked).map((i) => (i.checked ? markOf(i) : i)).map(({ zone, auto, ...i }) => (i.type === "image" ? { ...i, file: used.indexOf(i.asset) + 1 } : i)),
     }));
     const { file } = await runTool("edit", [doc.file, ...used.map((a) => assets[a].blob)], { pages },
       (p) => say(p < 1 ? `Envoi ${Math.round(p * 100)} %` : "Traitement…"));
@@ -593,7 +692,7 @@ function mount(main, doc, signal) {
     setDirty(false);
     state.results.unshift({ file, note: "" });
     state.results.length = Math.min(state.results.length, 5);
-    const empty = doc.pages.flatMap((p) => p.items).filter((i) => i.type === "zone").length;
+    const empty = doc.pages.flatMap((p) => p.items).filter((i) => i.type === "zone" && !i.checked).length;
     if (!store || empty) toast(`${file.name} ${store ? "conservé" : "téléchargé"}${empty ? ` ; ${empty} zone(s) non remplie(s), absentes du PDF` : ""}`);
   }
 
@@ -638,7 +737,7 @@ function mount(main, doc, signal) {
     const arrows = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
     if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); removeSelected(); }
     else if (e.key === "Escape") { selected.node.blur(); select(null); }
-    else if (e.key === "Enter" && selected.node.edit && e.target === selected.node) { e.preventDefault(); selected.node.edit(); }
+    else if ((e.key === "Enter" || (e.key === " " && selected.item.kind === "check")) && selected.node.edit && e.target === selected.node) { e.preventDefault(); selected.node.edit(); }
     else if (arrows[e.key]) {
       e.preventDefault();
       if (!e.repeat) remember();
@@ -653,8 +752,11 @@ function mount(main, doc, signal) {
   signal.addEventListener("abort", () => { observer?.disconnect(); watcher.disconnect(); });
 
   // Les polices doivent être prêtes avant de mesurer les textes.
-  Promise.all(Object.keys(FONTS).map((f) => document.fonts.load(`12px ppl-${f}`))).then(() => { if (!signal.aborted) drawAll(); });
-  drawVault().catch((e) => toast(e.message, true));
+  Promise.all(Object.keys(FONTS).map((f) => document.fonts.load(`12px ppl-${f}`))).then(() => {
+    if (signal.aborted) return null;
+    drawAll();
+    return drawVault(); // après les pages : l'identité modifiée entre-temps peut y changer des textes
+  }).catch((e) => toast(e.message, true));
   drawCost();
   drawVision().catch((e) => toast(e.message, true));
 }

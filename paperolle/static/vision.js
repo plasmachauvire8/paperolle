@@ -42,7 +42,7 @@ async function readTexts(source, viewport) {
   return lines.join("\n").slice(0, 100000);
 }
 
-/** Renvoie les zones de la page : {kind, label, field, part, x, y, w, h, angle}, en points, page non tournée. */
+/** Renvoie les zones de la page : {kind, label, field, topic, part, x, y, w, h, angle}, en points, page non tournée. */
 export async function findZones(source, page, identity, labels, hint) {
   const angle = (page.own + page.rotate) % 360;
   const natural = source.getViewport({ scale: 1, rotation: angle });
@@ -71,7 +71,7 @@ export async function findZones(source, page, identity, labels, hint) {
 
 /** Ville de l'identité, pour « Fait à … » : champ « Ville », sinon ce qui suit un code postal dans une adresse. */
 export function cityOf(identity) {
-  const rank = ({ label }) => (/ville|commune|localité|city/i.test(label) ? 0 : /adresse|siège|domicile|address/i.test(label) ? 1 : 2);
+  const rank = ({ label }) => (/naissance|rcs|greffe/i.test(label) ? 2 : /ville|commune|localité|city/i.test(label) ? 0 : /adresse|siège|domicile|address/i.test(label) ? 1 : 2);
   const fields = identity.fields.filter((f) => f.value && rank(f) < 2).sort((a, b) => rank(a) - rank(b));
   const clean = (city) => city.replace(/\s+cedex\b.*$/i, "").replace(/[\s,;-]+$/, "").trim();
   for (const f of fields) {
@@ -92,14 +92,30 @@ export function today(part = "all") {
   return { day: two(now.getDate()), month: two(now.getMonth() + 1), year, year_end: year.slice(2) }[part] || now.toLocaleDateString("fr-FR");
 }
 
+const MONTHS = ["jan", "fev", "mar", "avr", "mai", "juin", "juil", "aou", "sep", "oct", "nov", "dec"];
+
+/** Jour, mois ou année d'une date écrite : 05/03/1980, 5 mars 1980 ou 1980-03-05. */
+function datePart(value, part) {
+  const text = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const iso = text.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  const match = iso ? [iso[0], iso[3], iso[2], iso[1]] : text.match(/\b(\d{1,2})(?:er)?[\s/.-]+(\d{1,2}|[a-z]+)\.?[\s/.-]+(\d{4})\b/);
+  if (!match) return "";
+  const month = /\d/.test(match[2]) ? +match[2] : MONTHS.findIndex((m) => match[2].startsWith(m)) + 1;
+  if (month < 1 || month > 12) return "";
+  const two = (n) => String(n).padStart(2, "0");
+  return { day: two(match[1]), month: two(month), year: match[3], year_end: match[3].slice(2) }[part];
+}
+
 /** Partie demandée d'une information ; vide si on ne sait pas la séparer sans risque. */
 export function partOf(value, part) {
   if (part === "all") return value;
   if (part === "postcode" || part === "city") {
     const match = value.match(/(?:^|\s)((?:[A-Z]{1,2}-)?\d{4,5})\s+(\D+)$/);
-    return match ? match[part === "postcode" ? 1 : 2].trim() : "";
+    if (match) return match[part === "postcode" ? 1 : 2].trim();
+    return part === "city" && !/\d/.test(value) ? value : ""; // déjà une ville seule
   }
-  const words = value.trim().split(/\s+/);
+  if (["day", "month", "year", "year_end"].includes(part)) return datePart(value, part);
+  const words = value.trim().replace(/^(m\.|mr\.?|mme\.?|mlle\.?|monsieur|madame)\s+/i, "").split(/\s+/);
   const upper = words.filter((w) => w.length > 1 && w === w.toUpperCase() && w !== w.toLowerCase());
   // « Jean DUPONT MARTIN » se sépare par les majuscules, « Jean Dupont » par l'ordre ; sinon, à la main.
   const last = upper.length && upper.length < words.length ? upper : words.length === 2 ? [words[1]] : null;
