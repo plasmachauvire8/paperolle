@@ -21,6 +21,10 @@ class Settings:
     # Socket Unix du conteneur de traitement. Vide : traitement en local (développement).
     worker_socket: str = field(default_factory=lambda: os.environ.get("WORKER_SOCKET", ""))
     allow_registration: bool = field(default_factory=lambda: _bool("ALLOW_REGISTRATION", False))
+    # Outils PDF utilisables sans compte ; identités, mode vision et fichiers conservés restent réservés aux comptes.
+    allow_guests: bool = field(default_factory=lambda: _bool("ALLOW_GUESTS", False))
+    guest_upload_mb: int = field(default_factory=lambda: _int("GUEST_UPLOAD_MB", 50))
+    guest_jobs_per_hour: int = field(default_factory=lambda: _int("GUEST_JOBS_PER_HOUR", 40))
     cookie_secure: bool = field(default_factory=lambda: _bool("COOKIE_SECURE", True))
     session_days: int = field(default_factory=lambda: _int("SESSION_DAYS", 14))
     max_upload_mb: int = field(default_factory=lambda: _int("MAX_UPLOAD_MB", 200))

@@ -532,7 +532,12 @@ function mount(main, doc, signal) {
   const watcher = new MutationObserver(countZones);
   watcher.observe(stage, { childList: true, subtree: true });
 
+  /** Sans compte : ce que le panneau apporterait, à la place de son contenu. */
+  const invite = (text) => [h("p.muted", text), h("a", { href: state.server.registration ? "#register" : "#login" },
+    state.server.registration ? "Créer un compte" : "Se connecter")];
+
   async function drawVision() {
+    if (!state.server.user) return vision.replaceChildren(...invite("Avec un compte, une IA repère les zones à remplir."));
     const { engine } = await api("GET", "ai");
     if (signal.aborted) return;
     if (!engine) {
@@ -641,6 +646,7 @@ function mount(main, doc, signal) {
   }
 
   async function drawVault() {
+    if (!state.server.user) return vault.replaceChildren(...invite("Avec un compte, vos coordonnées et votre signature s'insèrent d'un clic."));
     const list = await api("GET", "identities");
     if (!signal.aborted) showVault(list);
   }

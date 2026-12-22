@@ -177,6 +177,7 @@ figure .icon { position: absolute; top: -.6rem; right: -.6rem; min-width: 0; pad
 .login { flex: 1; display: grid; place-items: center; padding: 1rem; }
 .login form { width: min(24rem, 100%); padding: 2rem; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
 .login h1 { display: flex; align-items: center; gap: .6rem; }
+.login .links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem 1rem; margin: 1rem 0 0; }
 .login .primary { width: 100%; margin-top: .5rem; }
 #toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 10; display: grid; gap: .5rem; max-width: min(26rem, calc(100vw - 2rem)); }
 .toast { padding: .7rem 1rem; border-radius: 9px; background: var(--ink); color: var(--bg); box-shadow: 0 3px 14px #0004; overflow-wrap: anywhere; }

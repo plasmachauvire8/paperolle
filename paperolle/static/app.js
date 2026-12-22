@@ -19,6 +19,8 @@ const PAGES = { home: ["Accueil", homeView], ...TOOLS, admin: ["Administration",
 export const state = { server: null, files: [], active: null, skipped: new Set(), results: [] };
 let cleanup = null;
 let owner = null; // compte à qui appartiennent les fichiers ouverts
+let expired = false; // session finie en cours de route : l'écran de connexion cache le travail ouvert
+const SIGN = { login: "Se connecter", register: "Créer un compte" };
 const tabs = h("div.tabs", { role: "group", ariaLabel: "Fichiers ouverts" });
 const currentPage = () => location.hash.slice(1);
 
@@ -81,11 +83,13 @@ export function drawTabs() {
 export function render() {
   cleanup?.();
   cleanup = null;
-  if (!state.server.user) return root.replaceChildren(loginView());
-  if (state.server.user.must_change) return root.replaceChildren(firstPasswordView());
-  const { admin, can_store: canStore, has_files: hasFiles } = state.server.user;
   const wanted = currentPage();
-  const allowed = { admin, files: canStore || hasFiles };
+  const { user, guests, registration } = state.server;
+  if (!user && (!guests || expired || Object.hasOwn(SIGN, wanted))) return root.replaceChildren(loginView());
+  if (user?.must_change) return root.replaceChildren(firstPasswordView());
+  // Sans compte : les outils seulement.
+  const allowed = user ? { admin: user.admin, files: user.can_store || user.has_files }
+    : { admin: false, files: false, identities: false, account: false };
   const current = Object.hasOwn(PAGES, wanted) && (allowed[wanted] ?? true) ? wanted : "home";
   const link = ([key, [label]]) => h("a", { href: `#${key}`, "aria-current": key === current ? "page" : undefined }, label);
   const main = h("main");
@@ -93,7 +97,9 @@ export function render() {
     h("header",
       h("a.brand", { href: "#home", title: "Accueil", "aria-current": current === "home" ? "page" : undefined }, h("img", { src: "icon.svg", alt: "", width: 24, height: 24 }), state.server.app),
       h("nav", { ariaLabel: "Outils" }, Object.entries(TOOLS).map(link)),
-      h("nav.side", { ariaLabel: "Compte" }, [allowed.files && "files", "identities", admin && "admin", "account"].filter(Boolean).map((k) => link([k, PAGES[k]])))),
+      h("nav.side", { ariaLabel: "Compte" }, user
+        ? [allowed.files && "files", "identities", user.admin && "admin", "account"].filter(Boolean).map((k) => link([k, PAGES[k]]))
+        : ["login", registration && "register"].filter(Boolean).map((k) => link([k, [SIGN[k]]])))),
     tabs, main,
     h("footer", `${state.server.app} ${state.server.version} · ${allowed.files ? "seuls les fichiers de « Mes fichiers » sont conservés" : "aucun document conservé"} sur le serveur`,
       state.server.source && [" · ", h("a", { href: state.server.source, rel: "noreferrer" }, "code source")]));
@@ -102,39 +108,43 @@ export function render() {
 }
 
 function loginView() {
-  const { setup, registration, app } = state.server;
-  let mode = setup ? "setup" : "login";
-  const box = h("div.login");
-  const draw = () => {
-    const text = { setup: "Créer l'administrateur", login: "Se connecter", register: "Créer un compte" }[mode];
-    const username = h("input", { autocomplete: "username", required: true, autocapitalize: "none", spellcheck: false });
-    const password = h("input", { type: "password", required: true, autocomplete: mode === "login" ? "current-password" : "new-password" });
-    if (mode !== "login") password.minLength = 12;
-    const code = h("input", { required: true, autocomplete: "off" });
-    const button = h("button.primary", text);
-    box.replaceChildren(h("form", {
-      onsubmit: async (e) => {
-        e.preventDefault();
-        button.disabled = true;
-        try {
-          await api("POST", mode, { username: username.value.trim(), password: password.value, ...(mode === "setup" ? { code: code.value } : {}) });
-          await start();
-        } catch (error) {
-          toast(error.message, true);
-          button.disabled = false;
-        }
-      },
+  const { setup, registration, guests, app } = state.server;
+  const mode = setup ? "setup" : registration && currentPage() === "register" ? "register" : "login";
+  const text = { setup: "Créer l'administrateur", ...SIGN }[mode];
+  // Page quittée après une session expirée : le travail du compte ne reste pas ouvert pour le suivant.
+  const asGuest = (e) => { if (expired) { e.preventDefault(); history.replaceState(null, "", "#home"); location.reload(); } };
+  const username = h("input", { autocomplete: "username", required: true, autocapitalize: "none", spellcheck: false });
+  const password = h("input", { type: "password", required: true, autocomplete: mode === "login" ? "current-password" : "new-password" });
+  const again = h("input", { type: "password", required: true, autocomplete: "new-password" });
+  if (mode !== "login") password.minLength = 12;
+  const code = h("input", { required: true, autocomplete: "off" });
+  const button = h("button.primary", text);
+  return h("div.login", h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (mode !== "login" && again.value !== password.value) return toast("Les deux mots de passe sont différents.", true);
+      button.disabled = true;
+      try {
+        await api("POST", mode, { username: username.value.trim(), password: password.value, ...(mode === "setup" ? { code: code.value } : {}) });
+        if (Object.hasOwn(SIGN, currentPage())) history.replaceState(null, "", "#home");
+        await start();
+      } catch (error) {
+        toast(error.message, true);
+        button.disabled = false;
+      }
     },
-    h("h1", h("img", { src: "icon.svg", alt: "", width: 32, height: 32 }), app),
+  },
+    h("h1", h("img", { src: "icon.svg", alt: "", width: 32, height: 32 }), mode === "register" ? text : app),
+    mode === "register" && h("p.muted", "Gratuit, sans adresse e-mail. Le compte garde vos identités et signatures, chiffrées sur le serveur, et permet le remplissage par IA avec votre propre jeton."),
     mode === "setup" && [h("p", "Première installation. Le code est affiché dans les journaux du serveur."), h("label.field", h("span", "Code d'installation"), code)],
     h("label.field", h("span", "Nom d'utilisateur"), username),
     h("label.field", h("span", mode === "login" ? "Mot de passe" : "Mot de passe (12 caractères minimum)"), password),
+    mode !== "login" && h("label.field", h("span", "Mot de passe, une seconde fois"), again),
+    mode === "register" && h("p.muted.small", "Notez bien ce mot de passe : aucun e-mail ne permet de le retrouver."),
     button,
-    !setup && registration && h("button.link", { type: "button", onclick: () => { mode = mode === "login" ? "register" : "login"; draw(); } },
-      mode === "login" ? "Créer un compte" : "J'ai déjà un compte")));
-  };
-  draw();
-  return box;
+    h("p.links",
+      !setup && registration && (mode === "login" ? h("a", { href: "#register" }, "Créer un compte") : h("a", { href: "#login" }, "J'ai déjà un compte")),
+      guests && h("a", { href: "#home", onclick: asGuest }, "Continuer sans compte"))));
 }
 
 /** Compte créé ou réinitialisé par un administrateur : le mot de passe provisoire doit être remplacé. */
@@ -163,11 +173,11 @@ export async function start() {
     state.files.forEach(forget);
     Object.assign(state, { files: [], active: null, skipped: new Set(), results: [] });
   }
-  if (user) owner = user.id;
+  if (user) { owner = user.id; expired = false; }
   render();
 }
 
-session.onExpired = () => { if (state.server?.user) { state.server.user = null; render(); } };
+session.onExpired = () => { if (state.server?.user) { state.server.user = null; expired = true; render(); } };
 
 window.addEventListener("hashchange", render);
 window.addEventListener("beforeunload", (e) => { if (hasEdits()) e.preventDefault(); });
@@ -176,6 +186,6 @@ window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => {
   if (!e.dataTransfer.files.length) return;
   e.preventDefault();
-  if (state.server?.user) addFiles(e.dataTransfer.files);
+  if (state.server?.user || (state.server?.guests && !expired)) addFiles(e.dataTransfer.files);
 });
 start().catch((e) => toast(e.message, true));

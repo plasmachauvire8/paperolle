@@ -21,5 +21,7 @@ export function homeView(main) {
       h("button.link", { onclick: () => closeFiles(files) }, "Tout fermer")),
     h("div.tiles", Object.entries(ACTIONS).map(([key, [title, text]]) =>
       h("a.tile", { href: `#${key}` }, h("strong", title), h("span", text)))),
-    h("p", h("a", { href: "#identities" }, "Mes identités et signatures"), h("span.muted", " : à insérer d'un clic dans « Modifier ».")));
+    !state.server.user ? h("p.muted", "Sans compte, vos fichiers sont supprimés du serveur dès le résultat envoyé. ",
+      state.server.registration && [h("a", { href: "#register" }, "Créez un compte"), " pour garder vos identités et signatures."])
+      : h("p", h("a", { href: "#identities" }, "Mes identités et signatures"), h("span.muted", " : à insérer d'un clic dans « Modifier ».")));
 }

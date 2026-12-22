@@ -57,6 +57,43 @@ def test_registration_open(app_factory):
     assert c.get("/api/users").status_code == 403
 
 
+def test_guests_closed_by_default(client):
+    c = TestClient(client.app, headers=HEADERS)
+    assert c.get("/api/state").json()["guests"] is False
+    assert c.post("/api/tools/split", files=[("files", ("a.pdf", make_pdf()))]).status_code == 401
+
+
+def test_guests_only_use_tools(app_factory):
+    c = TestClient(app_factory(allow_guests=True, guest_jobs_per_hour=2, guest_upload_mb=1), headers=HEADERS)
+    c.post("/api/setup", json={"code": c.app.state.code, "username": "admin", "password": PASSWORD})
+    assert c.get("/api/state").json()["max_upload_mb"] == 200
+    guest = TestClient(c.app, headers=HEADERS)
+    state = guest.get("/api/state").json()
+    assert (state["guests"], state["user"], state["max_upload_mb"]) == (True, None, 1)
+
+    def split(client, pdf=None):
+        return client.post("/api/tools/split", files=[("files", ("a.pdf", pdf or make_pdf()))],
+                           data={"params": json.dumps({"ranges": "1"})}).status_code
+    assert split(guest, b"0" * 7 * 1024 * 1024) == 413
+    assert guest.post("/api/tools/split", content=iter([b"x"]),
+                      headers={"Content-Type": "multipart/form-data; boundary=x"}).status_code == 413  # taille inconnue
+    assert [split(guest) for _ in range(3)] == [200, 200, 429]
+    assert split(c) == 200  # la limite des visiteurs ne touche pas les comptes
+    for method, path in [("get", "/api/identities"), ("post", "/api/identities/1/images"), ("get", "/api/images/1"),
+                         ("get", "/api/files"), ("post", "/api/files"), ("get", "/api/files/1"), ("get", "/api/ai"),
+                         ("post", "/api/ai/models"), ("post", "/api/ai/page"), ("get", "/api/users")]:
+        assert getattr(guest, method)(path).status_code == 401, path
+
+
+def test_guest_mode_does_not_skip_password_change(app_factory):
+    c = TestClient(app_factory(allow_guests=True), headers=HEADERS)
+    c.post("/api/setup", json={"code": c.app.state.code, "username": "admin", "password": PASSWORD})
+    c.post("/api/users", json={"username": "bob", "password": PASSWORD})
+    bob = TestClient(c.app, headers=HEADERS)
+    bob.post("/api/login", json={"username": "bob", "password": PASSWORD})
+    assert bob.post("/api/tools/split", files=[("files", ("a.pdf", make_pdf()))]).status_code == 403
+
+
 def test_login_is_rate_limited(client):
     c = TestClient(client.app, headers=HEADERS)
     codes = [c.post("/api/login", json={"username": "admin", "password": "faux"}).status_code for _ in range(9)]

@@ -186,7 +186,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     runner = Runner(settings)
     cookie = "__Host-session" if settings.cookie_secure else "session"
     by_ip, by_account = RateLimit(30, 900), RateLimit(8, 900)
+    # Toutes adresses confondues : assez haut pour qu'un tiers ait du mal à bloquer un compte.
+    by_name = RateLimit(200, 3600)
     registrations, jobs = RateLimit(5, 3600), RateLimit(settings.jobs_per_hour, 3600)
+    guest_jobs = RateLimit(settings.guest_jobs_per_hour, 3600)
+    running: dict[str, int] = defaultdict(int)  # traitements en cours par compte ou par visiteur
+    guest_upload_mb = min(settings.guest_upload_mb, settings.max_upload_mb)
     ai_calls = RateLimit(settings.jobs_per_hour, 3600)
     setup_code = "" if store.has_users() else secrets.token_hex(6)
     if setup_code:
@@ -242,6 +247,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(403, "Choisissez d'abord votre mot de passe.")
         return user
 
+    def visitor(request: Request) -> dict | None:
+        """Compte connecté, ou None pour un visiteur sans compte si le serveur l'autorise."""
+        if settings.allow_guests and not store.session_user(request.cookies.get(cookie, "")):
+            return None
+        return current_user(logged_in(request))
+
     def admin(user: dict = Depends(current_user)) -> dict:
         if not user["is_admin"]:
             raise HTTPException(403, "Réservé aux administrateurs.")
@@ -255,12 +266,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def check_login(request: Request, username: str, password: str) -> dict:
         ip = client_key(request)
         account = f"{ip}|{username.lower()}"
-        if by_ip.full(ip) or by_account.full(account):
+        if by_ip.full(ip) or by_account.full(account) or by_name.full(username.lower()):
             raise HTTPException(429, "Trop d'essais. Réessayez dans 15 minutes.")
         user = store.check_password(username, password)
         if not user:
             by_ip.add(ip)
             by_account.add(account)
+            by_name.add(username.lower())
             raise HTTPException(403, "Identifiant ou mot de passe incorrect.")
         return user
 
@@ -269,7 +281,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = store.session_user(request.cookies.get(cookie, ""))
         return {"app": settings.app_name, "version": __version__, "source": settings.source_url,
                 "setup": not store.has_users(), "registration": settings.allow_registration,
-                "max_upload_mb": settings.max_upload_mb, "max_files": settings.max_files,
+                "guests": settings.allow_guests,
+                "max_upload_mb": settings.max_upload_mb if user else guest_upload_mb, "max_files": settings.max_files,
                 "user": user and {"id": user["id"], "username": user["username"], "admin": bool(user["is_admin"]),
                                   "must_change": bool(user["must_change"]),
                                   "can_store": bool(user["can_store"]), "has_files": bool(user["has_files"])}}
@@ -490,12 +503,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"zones": zones, "usage": usage}
 
     # --- Outils ---
-    async def run_job(op: str, request: Request, user: dict, max_files: int) -> Response:
-        # Le formulaire n'est lu qu'ici, une fois l'utilisateur authentifié.
-        key = str(user["id"])
-        if jobs.full(key):
+    async def run_job(op: str, request: Request, user: dict | None, max_files: int) -> Response:
+        # Le formulaire n'est lu qu'ici, une fois l'utilisateur authentifié ou le visiteur compté.
+        key, quota = (str(user["id"]), jobs) if user else (client_key(request), guest_jobs)
+        if not user:
+            length = request.headers.get("content-length", "")
+            if not length.isdigit() or int(length) > (guest_upload_mb + 5) * 1024 * 1024:
+                raise HTTPException(413, f"Sans compte, l'envoi est limité à {guest_upload_mb} Mo.")
+        if quota.full(key):
             raise HTTPException(429, "Trop de traitements en une heure. Réessayez plus tard.")
-        jobs.add(key)
+        if running[key] >= 3:
+            raise HTTPException(429, "Trop de traitements en même temps. Attendez la fin des précédents.")
+        quota.add(key)
+        running[key] += 1
+        try:
+            return await process(op, request, max_files)
+        finally:
+            running[key] -= 1
+            if not running[key]:
+                del running[key]
+
+    async def process(op: str, request: Request, max_files: int) -> Response:
         async with request.form(max_files=max_files, max_fields=5, max_part_size=4 * 1024 * 1024) as form:
             uploads = [f for f in form.getlist("files") if not isinstance(f, str)]
             files = [(f.filename or "fichier", f.file) for f in uploads]
@@ -543,7 +571,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                  background=BackgroundTask(upstream.aclose))
 
     @app.post("/api/tools/{op}")
-    async def tool(op: str, request: Request, user=Depends(current_user)):
+    async def tool(op: str, request: Request, user=Depends(visitor)):
         if op not in OPERATIONS:
             raise HTTPException(404, "Outil inconnu.")
         return await run_job(op, request, user, settings.max_files)
