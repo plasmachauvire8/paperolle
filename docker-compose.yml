@@ -1,0 +1,47 @@
+# Deux conteneurs, même image :
+#  - app    : pages web, comptes, identités ; ne lit jamais le contenu des fichiers
+#  - worker : traite les fichiers, sans réseau ni accès aux données ; relié par un socket Unix
+x-common: &common
+  build: .
+  image: paperolle
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+  logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+
+services:
+  app:
+    <<: *common
+    env_file: [{path: .env, required: false}]
+    environment:
+      WORKER_SOCKET: /run/paperolle/worker.sock
+    ports: ["${LISTEN:-127.0.0.1:8080}:8080"]
+    volumes: ["data:/data", "socket:/run/paperolle"]
+    tmpfs: ["/tmp:size=${TMP_SIZE:-1g},mode=1777"]
+    depends_on: [worker]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      start_period: 10s
+
+  worker:
+    <<: *common
+    command: ["uvicorn", "paperolle.worker:app", "--uds", "/run/paperolle/worker.sock", "--no-access-log"]
+    network_mode: none
+    environment:
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
+      MAX_FILES: ${MAX_FILES:-100}
+      MAX_PAGES: ${MAX_PAGES:-2000}
+      JOB_TIMEOUT: ${JOB_TIMEOUT:-180}
+      JOB_MEMORY_MB: ${JOB_MEMORY_MB:-4096}
+      MAX_JOBS: ${MAX_JOBS:-3}
+    mem_limit: ${WORKER_MEMORY:-4g}
+    volumes: ["socket:/run/paperolle"]
+    tmpfs: ["/tmp:size=${TMP_SIZE:-1g},mode=1777"]
+
+volumes:
+  data:
+  socket:

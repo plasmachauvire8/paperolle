@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest==9.2.0
+pypdfium2==5.16.0
+pytest-xdist==3.8.0

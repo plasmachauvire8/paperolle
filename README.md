@@ -1,0 +1,101 @@
+# Paperolle
+
+Outils PDF simples et rapides, à héberger chez soi.
+
+- **Convertir** : images, Word, Excel, PowerPoint, LibreOffice, HTML, Markdown, e-mails, texte…
+- **Assembler** : images, PDF et documents mélangés en un seul PDF, avec ordre et rotation
+- **Découper** : par plages, par extraction de pages ou toutes les N pages
+- **Compresser** : trois niveaux
+- **Modifier** : ajouter du texte, une signature ou une image, les tourner ; tourner, déplacer, supprimer des pages
+- **Identités** : coordonnées, signatures et tampons de chaque personne ou société, insérés d'un clic
+
+*Self-hosted PDF tools (French UI). Source-available: free to use, also inside a company; no resale. See [License](#licence).*
+
+## Installation
+
+Il faut Docker avec Compose 2.24 ou plus récent. Compter 1,1 Go pour l'image.
+
+```sh
+cp .env.example .env      # puis adapter
+docker compose up -d --build
+docker compose logs app   # affiche le code de première installation
+```
+
+Ouvrir ensuite http://localhost:8080, saisir le code et créer l'administrateur, qui gère les autres comptes dans
+« Administration ». Ailleurs que sur `localhost`, la connexion exige HTTPS. Exemple avec nginx :
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name pdf.example.org;
+    # ssl_certificate …
+
+    client_max_body_size 210m;   # un peu plus que MAX_UPLOAD_MB
+    proxy_read_timeout 300s;     # plus que JOB_TIMEOUT
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Renseigner `FORWARDED_ALLOW_IPS` avec l'adresse du proxy vue par le conteneur. Sans cela, tous les visiteurs
+partagent la même limite d'essais de connexion.
+
+Tous les réglages sont décrits dans [.env.example](.env.example). Pour une instance ouverte à tous :
+`ALLOW_REGISTRATION=true`, avec des limites (`MAX_UPLOAD_MB`, `JOBS_PER_HOUR`…) adaptées à la machine.
+
+### Sauvegarde
+
+Le volume `data` contient la base (`paperolle.db`) et, si `SECRET_KEY` est vide, la clé `secret.key`. Sans la clé,
+les identités et signatures sont illisibles : la sauvegarder, de préférence à part.
+
+## Sécurité et confidentialité
+
+- Aucun document n'est conservé : les fichiers sont supprimés dès le résultat envoyé.
+- Les fichiers sont traités dans un conteneur sans réseau, sans accès aux comptes ni aux identités, chaque tâche dans
+  un processus limité en temps et en mémoire.
+- Identités et signatures sont chiffrées en base et visibles de leur seul propriétaire dans l'application. La
+  personne qui administre le serveur détient la clé : elle peut techniquement les lire.
+- Mots de passe hachés avec Argon2, essais de connexion limités, inscriptions fermées par défaut.
+- Une signature insérée est une image, pas une signature électronique certifiée.
+
+Pour signaler une faille : onglet « Security » du dépôt GitHub, pas de ticket public.
+
+## Développement
+
+```sh
+python -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt     # Windows : .venv\Scripts\pip
+.venv/bin/python -m pytest -n auto
+COOKIE_SECURE=false .venv/bin/uvicorn paperolle.main:create_app --factory --reload
+```
+
+Sans `WORKER_SOCKET`, les fichiers sont traités sans isolation réseau : à réserver au développement. Les conversions
+bureautiques demandent LibreOffice ; leurs tests sont ignorés s'il est absent.
+
+| Fichier | Rôle |
+|---|---|
+| `paperolle/main.py` | API web, sessions, protections |
+| `paperolle/store.py` | Base SQLite, chiffrement |
+| `paperolle/runner.py`, `worker.py` | Lancement isolé des tâches |
+| `paperolle/jobs.py` | Opérations sur les fichiers |
+| `paperolle/static/` | Interface, sans étape de construction |
+
+## Licence
+
+Le code est public, l'auteur garde ses droits. Ce n'est pas une licence « open source » au sens de l'OSI.
+
+- **Application** : [Sustainable Use License](LICENSE_USE.md)
+  - permis : l'utiliser et la modifier gratuitement, chez soi, en association ou **au sein de son entreprise** ;
+    la partager gratuitement à des fins non commerciales ;
+  - interdit sans accord de l'auteur : **la vendre**, la proposer comme service payant, l'intégrer à une offre
+    commerciale.
+- **Modules pour entreprises** (dossier `paperolle_license/`, vide pour l'instant) :
+  [Licence Paperolle](LICENSE_PAPEROLLE.md), code lisible, abonnement obligatoire en production.
+- **Nom et logo** : [réservés](TRADEMARK.md).
+
+Le texte de la licence fait foi. Détail : [LICENSE.md](LICENSE.md). Composants tiers : [THIRD_PARTY.md](THIRD_PARTY.md).

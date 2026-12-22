@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ttf binary
+*.wasm binary
+*.pfb binary
+*.bcmap binary
+*.icc binary
+paperolle/static/vendor/** -text linguist-vendored
