@@ -1,5 +1,5 @@
 // Administration : gestion des comptes.
-import { actionButton, api, field, fill, h, toast } from "./ui.js";
+import { actionButton, api, field, fill, h, size, toast } from "./ui.js";
 import { guarded } from "./account.js";
 import { start, state } from "./app.js";
 
@@ -32,7 +32,7 @@ export function adminView(main) {
   const refresh = async () => {
     // SQLite renvoie 0 ou 1 : converti, sinon « 0 && … » afficherait un zéro.
     users = (await api("GET", "users")).map((u) => ({
-      ...u, is_admin: Boolean(u.is_admin), disabled: Boolean(u.disabled), must_change: Boolean(u.must_change),
+      ...u, is_admin: Boolean(u.is_admin), disabled: Boolean(u.disabled), must_change: Boolean(u.must_change), can_store: Boolean(u.can_store),
     }));
     draw();
   };
@@ -63,7 +63,14 @@ export function adminView(main) {
       h("td", { "data-label": "Dernière connexion" }, date(user.last_login, "jamais")),
       h("td", { "data-label": "Sessions" }, String(user.sessions)),
       h("td", { "data-label": "Identités" }, String(user.identities)),
-      h("td", self ? h("a", { href: "#account" }, "Mon compte") : h("div.actions",
+      h("td", { "data-label": "Fichiers" }, user.can_store || user.stored ? size(user.stored) : "non autorisés"),
+      h("td", h("div.actions", h("button", {
+        onclick: act(async () => {
+          await api("PATCH", path, { can_store: !user.can_store });
+          if (self) await start(); // l'onglet « Mes fichiers » apparaît aussitôt
+        }, user.can_store ? "Ajout de fichiers arrêté, fichiers existants gardés" : "Stockage des fichiers autorisé"),
+      }, user.can_store ? "Retirer le stockage" : "Autoriser le stockage"),
+      self ? h("a", { href: "#account" }, "Mon compte") : [
         h("button", {
           onclick: act(async () => {
             if (!confirm(`Remplacer le mot de passe de « ${user.username} » et fermer ses sessions ?`)) return false;
@@ -76,16 +83,16 @@ export function adminView(main) {
         user.sessions > 0 && h("button", { onclick: act(() => api("POST", `${path}/logout`), "Sessions fermées") }, "Déconnecter"),
         h("button", { onclick: act(() => api("PATCH", path, { disabled: !user.disabled })) }, user.disabled ? "Réactiver" : "Désactiver"),
         h("button.danger", {
-          onclick: act(() => (confirm(`Supprimer définitivement le compte « ${user.username} », ses identités et ses signatures ?`)
+          onclick: act(() => (confirm(`Supprimer définitivement le compte « ${user.username} », ses identités, ses signatures et ses fichiers ?`)
             ? api("DELETE", path) : false)),
-        }, "Supprimer"))));
+        }, "Supprimer")])));
   }
 
   function draw() {
     const wanted = search.value.trim().toLowerCase();
     const shown = users.filter((u) => u.username.toLowerCase().includes(wanted));
     body.replaceChildren(...shown.map(row));
-    if (!shown.length) body.append(h("tr", h("td", { colSpan: 6 }, "Aucun compte trouvé.")));
+    if (!shown.length) body.append(h("tr", h("td", { colSpan: 7 }, "Aucun compte trouvé.")));
     const off = users.filter((u) => u.disabled).length;
     summary.textContent = `${users.length} compte${users.length > 1 ? "s" : ""}, dont ${users.filter((u) => u.is_admin).length} administrateur(s)`
       + `${off ? ` et ${off} désactivé(s)` : ""}. Inscription libre : ${state.server.registration ? "ouverte" : "fermée"} (réglage ALLOW_REGISTRATION du serveur).`;
@@ -106,8 +113,8 @@ export function adminView(main) {
         await refresh();
       }), h("label.check", isAdmin, "administrateur")), secret),
     h("h2", "Comptes"), search,
-    h("table.users", h("thead", h("tr", ["Compte", "Créé", "Dernière connexion", "Sessions", "Identités", "Actions"].map((t) => h("th", { scope: "col" }, t)))), body),
-    h("p.muted", "Les identités et signatures des autres comptes ne sont pas consultables ici, seul leur nombre est affiché."));
+    h("table.users", h("thead", h("tr", ["Compte", "Créé", "Dernière connexion", "Sessions", "Identités", "Fichiers", "Actions"].map((t) => h("th", { scope: "col" }, t)))), body),
+    h("p.muted", "Les identités, signatures et fichiers des autres comptes ne sont pas consultables ici : seuls leur nombre ou leur taille sont affichés."));
   // Droits retirés entre-temps : l'état est relu.
   refresh().catch((e) => { toast(e.message, true); start(); });
 }

@@ -5,20 +5,22 @@
 // n'a qu'à poser les éléments puis régler la rotation de la page.
 import { actionButton, api, download, field, fill, h, runTool, toast } from "./ui.js";
 import { drawPage, isPdf, lazy, openPdf } from "./pdf.js";
-import { go, render, state } from "./app.js";
-import { dropZone, pickPdf } from "./tools.js";
-import { findZones, partOf } from "./vision.js";
+import { closeFiles, drawTabs, state } from "./app.js";
+import { canStore, keep } from "./files.js";
+import { dropZone, offerConversion } from "./tools.js";
+import { cityOf, findZones, partOf, today } from "./vision.js";
 
 const FONTS = { sans: "Sans", bold: "Sans gras", serif: "Serif", mono: "Machine à écrire", hand: "Manuscrit" };
 const documents = new WeakMap(); // fichier → modifications en cours
 const assets = []; // images disponibles : {url, blob, ratio}
 const style = { font: "sans", size: 12, color: "#000000" }; // dernier style utilisé
-let current = null;
 let zoom = 1;
 let identityId = null;
 let hint = ""; // précision donnée au mode vision
 
-export const hasEdits = () => Boolean(current?.history.length);
+export const hasUnsaved = (file) => Boolean(documents.get(file)?.dirty);
+export const hasEdits = () => state.files.some(hasUnsaved);
+export const forget = (file) => documents.delete(file);
 
 const rad = (deg) => (deg * Math.PI) / 180;
 const turn = (x, y, deg) => [x * Math.cos(rad(deg)) - y * Math.sin(rad(deg)), x * Math.sin(rad(deg)) + y * Math.cos(rad(deg))];
@@ -45,19 +47,16 @@ async function load(file) {
       const [x0, y0, x1, y1] = page.view;
       pages.push({ index: i, own: page.rotate, rotate: 0, w: x1 - x0, h: y1 - y0, items: [] });
     }
-    documents.set(file, { file, pdf, pages, history: [] });
+    documents.set(file, { file, pdf, pages, history: [], dirty: false, usage: { input: 0, output: 0, last: null } });
   }
   return documents.get(file);
 }
 
 export function editorView(main) {
-  const files = state.files.filter(isPdf);
-  const file = files.includes(current?.file) ? current.file : files[0];
-  if (!file) {
-    current = null;
-    fill(main, h("h1", "Modifier un PDF"), dropZone("Un fichier PDF"),
-      state.files.length > 0 && h("p.notice", "Aucun PDF dans la liste. ",
-        h("button.link", { onclick: () => go("merge") }, "Assembler ces fichiers en PDF")));
+  const file = state.active;
+  if (!file || !isPdf(file)) {
+    fill(main, h("h1", "Modifier un PDF"), dropZone("Un fichier PDF"));
+    if (file) offerConversion(main, file);
     return null;
   }
   const abort = new AbortController();
@@ -65,14 +64,13 @@ export function editorView(main) {
   fill(main, status);
   load(file).then((doc) => {
     if (abort.signal.aborted) return;
-    current = doc;
     status.remove();
-    mount(main, doc, files, abort.signal);
+    mount(main, doc, abort.signal);
   }).catch((e) => { status.textContent = e.message; fill(main, dropZone("Un autre PDF")); });
   return () => abort.abort();
 }
 
-function mount(main, doc, files, signal) {
+function mount(main, doc, signal) {
   main.classList.add("editor");
   const stage = h("div.stage", { tabIndex: -1 });
   const props = h("div.props");
@@ -88,13 +86,16 @@ function mount(main, doc, files, signal) {
     if (doc.history.at(-1) !== before) doc.history.push(before);
     if (doc.history.length > 100) doc.history.shift();
     undo.disabled = false;
+    setDirty(true);
   };
+  const setDirty = (dirty) => { if (doc.dirty !== dirty) { doc.dirty = dirty; drawTabs(); } };
   const undo = h("button", {
     disabled: !doc.history.length, title: "Ctrl+Z",
     onclick: () => {
       if (!doc.history.length) return;
       doc.pages = JSON.parse(doc.history.pop());
       undo.disabled = !doc.history.length;
+      setDirty(true);
       drawAll();
     },
   }, "Annuler");
@@ -342,7 +343,7 @@ function mount(main, doc, files, signal) {
       return;
     }
     remember();
-    const value = { check: "X", date: new Date().toLocaleDateString("fr-FR") }[zone.kind] || "";
+    const value = { check: "X", date: today(zone.part), place: identity ? cityOf(identity) : "" }[zone.kind] || "";
     const node = swap(textIn(zone, value));
     settle(page, node, zone.kind === "check");
     select(page, node.item, node);
@@ -360,7 +361,7 @@ function mount(main, doc, files, signal) {
     if (!target) return;
     target.scrollIntoView({ block: "center", inline: "nearest" });
     // Une signature n'est jamais posée sans un clic sur sa zone.
-    if (["text", "date"].includes(target.item.kind)) target.edit();
+    if (["text", "date", "place"].includes(target.item.kind)) target.edit();
     else target.focus({ preventScroll: true });
   }
 
@@ -372,6 +373,12 @@ function mount(main, doc, files, signal) {
     const queue = (onlyVisible ? [visiblePage()] : [...doc.pages]).map((p) => ({ ...p }));
     if (queue.length > 10 && !confirm(`Envoyer ${queue.length} pages au moteur IA ?`)) return;
     const errors = [];
+    const cost = { pages: 0, input: 0, output: 0, unknown: 0 };
+    const count = (usage) => {
+      cost.pages++;
+      if (!usage) { cost.unknown++; return; }
+      for (const key of ["input", "output"]) { cost[key] += usage[key]; doc.usage[key] += usage[key]; }
+    };
     const total = queue.length;
     let [done, placed, left, saved] = [0, 0, 0, false];
     const progress = () => say(`Analyse ${done}/${total}…`);
@@ -381,7 +388,8 @@ function mount(main, doc, files, signal) {
         const asked = queue.shift();
         try {
           const source = await doc.pdf.getPage(asked.index + 1);
-          const zones = await findZones(source, asked, chosen, filled.map((f) => f.label), hint.trim());
+          const { zones, usage } = await findZones(source, asked, chosen, filled.map((f) => f.label), hint.trim());
+          count(usage);
           const page = doc.pages.find((p) => p.index === asked.index);
           if (signal.aborted || !page) continue;
           if (!saved) { remember(); saved = true; }
@@ -389,25 +397,44 @@ function mount(main, doc, files, signal) {
           page.items = page.items.filter((i) => i.type !== "zone" && !i.auto);
           const taken = [...page.items];
           for (const { field: index, part, ...rest } of zones) {
-            const zone = { type: "zone", ...rest };
+            const zone = { type: "zone", part, ...rest };
             const [cx, cy] = [zone.x + zone.w / 2, zone.y + zone.h / 2];
             if (taken.some((i) => Math.abs(i.x + i.w / 2 - cx) < (i.w + zone.w) / 3 && Math.abs(i.y + i.h / 2 - cy) < (i.h + zone.h) / 3)) continue;
-            const value = index >= 0 ? partOf(filled[index].value, part) : "";
+            const value = rest.kind === "date" ? today(part) : rest.kind === "place" ? cityOf(chosen)
+              : index >= 0 ? partOf(filled[index].value, part) : "";
             page.items.push(value ? textIn(zone, value, { auto: true }) : zone);
             if (value) placed++; else left++;
           }
           drawItems(page);
           for (const node of nodes.get(page.index).layer.children) if (node.item.auto) settle(page, node);
-        } catch (e) { errors.push(e.message); }
+        } catch (e) {
+          errors.push(e.message);
+          if (e.data?.usage) count(e.data.usage); // refus ou réponse coupée : les tokens sont quand même consommés
+        }
         done++;
         progress();
       }
     };
     await Promise.all([work(), work(), work()]);
+    if (cost.pages) doc.usage.last = cost;
     if (signal.aborted) return;
+    drawCost();
     select(null);
     if (errors.length) toast(`${errors.length} page(s) non analysée(s) : ${errors[0]}`, true);
     if (errors.length < total) toast(placed + left ? `${placed} champ(s) rempli(s), ${left} à compléter. Vérifiez avant d'enregistrer.` : "Aucune zone à remplir trouvée.");
+  }
+
+  const cost = h("p.muted.small", { hidden: true });
+  function drawCost() {
+    const { last, input, output } = doc.usage;
+    cost.hidden = !last;
+    if (!last) return;
+    const n = (value) => value.toLocaleString("fr-FR");
+    const total = last.input + last.output;
+    if (!total) { cost.textContent = "Coût : le moteur n'indique pas les tokens consommés."; return; }
+    cost.textContent = `Dernière analyse (${last.pages} page${last.pages > 1 ? "s" : ""}) : ${n(total)} tokens, ${n(last.input)} envoyés et ${n(last.output)} reçus.`
+      + (last.unknown ? ` ${last.unknown} page(s) sans décompte.` : "")
+      + (input + output > total ? ` Total pour ce fichier : ${n(input + output)}.` : "");
   }
 
   const remaining = h("div.remaining", { hidden: true });
@@ -549,7 +576,7 @@ function mount(main, doc, files, signal) {
   }
 
   // --- Enregistrement ---
-  async function save(say) {
+  async function save(say, store = false) {
     document.activeElement?.blur?.();
     const used = [...new Set(doc.pages.flatMap((p) => p.items).filter((i) => i.type === "image").map((i) => i.asset))];
     const pages = doc.pages.map((p) => ({
@@ -558,11 +585,12 @@ function mount(main, doc, files, signal) {
     }));
     const { file } = await runTool("edit", [doc.file, ...used.map((a) => assets[a].blob)], { pages },
       (p) => say(p < 1 ? `Envoi ${Math.round(p * 100)} %` : "Traitement…"));
-    download(file);
+    if (store) await keep(file); else download(file);
+    setDirty(false);
     state.results.unshift({ file, note: "" });
     state.results.length = Math.min(state.results.length, 5);
     const empty = doc.pages.flatMap((p) => p.items).filter((i) => i.type === "zone").length;
-    toast(`${file.name} téléchargé${empty ? ` ; ${empty} zone(s) non remplie(s), absentes du PDF` : ""}`);
+    if (!store || empty) toast(`${file.name} ${store ? "conservé" : "téléchargé"}${empty ? ` ; ${empty} zone(s) non remplie(s), absentes du PDF` : ""}`);
   }
 
   const picker = h("input", {
@@ -576,28 +604,20 @@ function mount(main, doc, files, signal) {
 
   fill(main,
     h("aside",
-      pickPdf(files, doc.file, (f) => { current = { file: f, history: [] }; render(); }),
       h("div.actions",
         h("button", { onclick: () => insertText("Texte").edit() }, "+ Texte"),
         h("button", { onclick: () => picker.click() }, "+ Image"),
         h("button", { onclick: () => insertText(new Date().toLocaleDateString("fr-FR")) }, "+ Date"),
         h("button", { onclick: () => insertText("Lu et approuvé") }, "+ Lu et approuvé"), picker),
       h("h2", "Identité"), vault,
-      h("h2", "Mode vision"), vision, remaining,
+      h("h2", "Mode vision"), vision, cost, remaining,
       h("h2", "Élément"), props,
-      h("div.save", actionButton("Enregistrer le PDF", save),
+      h("div.save", actionButton("Enregistrer le PDF", (say) => save(say)),
+        canStore() && actionButton("Enregistrer dans mes fichiers", (say) => save(say, true), "secondary"),
         h("div.actions", undo,
           h("button.icon", { onclick: () => setZoom(1 / 1.25), ariaLabel: "Réduire", title: "Réduire" }, "−"),
           h("button.icon", { onclick: () => setZoom(1.25), ariaLabel: "Agrandir", title: "Agrandir" }, "+"),
-          h("button.link", {
-            onclick: () => {
-              if (doc.history.length && !confirm("Fermer ce PDF et perdre les modifications ?")) return;
-              documents.delete(doc.file);
-              state.files = state.files.filter((f) => f !== doc.file);
-              current = null;
-              render();
-            },
-          }, "Fermer")))),
+          h("button.link", { onclick: () => closeFiles([doc.file]) }, "Fermer")))),
     stage);
 
   stage.addEventListener("pointerdown", (e) => {
@@ -631,5 +651,6 @@ function mount(main, doc, files, signal) {
   // Les polices doivent être prêtes avant de mesurer les textes.
   Promise.all(Object.keys(FONTS).map((f) => document.fonts.load(`12px ppl-${f}`))).then(() => { if (!signal.aborted) drawAll(); });
   drawVault().catch((e) => toast(e.message, true));
+  drawCost();
   drawVision().catch((e) => toast(e.message, true));
 }

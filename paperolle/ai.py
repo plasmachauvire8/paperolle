@@ -19,8 +19,8 @@ PRESETS = [
      "url": "https://generativelanguage.googleapis.com/v1beta/openai"},
     {"id": "openrouter", "name": "OpenRouter", "format": "openai", "url": "https://openrouter.ai/api/v1"},
 ]
-KINDS = ["text", "check", "date", "signature"]
-PARTS = ["all", "postcode", "city", "first_name", "last_name"]
+KINDS = ["text", "check", "date", "place", "signature"]
+PARTS = ["all", "postcode", "city", "first_name", "last_name", "day", "month", "year", "year_end"]
 MAX_REPLY = 4 * 1024 * 1024
 
 SCHEMA = {
@@ -44,12 +44,16 @@ Renvoie toutes les zones VIDES que le signataire doit remplir, dans l'ordre de l
 rempli et ce qui est réservé à l'administration ou à une autre partie.
 
 Pour chaque zone :
-- kind : "text" (à écrire), "check" (case à cocher), "date" (date du jour, à la signature ; une date de naissance
-  ou d'échéance est "text"), "signature" (signature, paraphe ou tampon).
+- kind : "text" (à écrire), "check" (case à cocher), "date" (date du jour, à la signature : « Le … », « Fait le … »,
+  « Date : … » près de la signature ; une date de naissance, d'effet ou d'échéance est "text"), "place" (lieu de
+  signature : « Fait à … », « À …, le … » ; un lieu de naissance est "text"), "signature" (signature, paraphe ou
+  tampon). « Fait à …, le … » donne deux zones : "place" puis "date".
 - label : nom court de l'information attendue, en français.
 - field : numéro de l'information de l'identité qui convient exactement, sinon -1. Dans le doute, -1. Toujours -1
   si la zone concerne une autre personne que le signataire.
 - part : "all" en général ; "postcode", "city", "first_name" ou "last_name" si la zone n'attend que cette partie.
+  Pour une date en plusieurs cases (« __ / __ / ____ »), une zone par case : "day", "month", "year", ou "year_end" si
+  « 20 » est déjà imprimé et qu'il ne manque que les deux derniers chiffres.
 - x0, y0, x1, y1 : rectangle à écrire, en pixels de l'image, origine en haut à gauche. Il couvre seulement l'espace
   libre (après le libellé, au-dessus de la ligne ou des pointillés), sans recouvrir de texte imprimé.
 
@@ -58,7 +62,8 @@ Réponds uniquement par un objet JSON : {"zones": [{"kind", "label", "field", "p
 
 
 class AiError(Exception):
-    """Erreur destinée à l'utilisateur."""
+    """Erreur destinée à l'utilisateur. usage : tokens consommés malgré l'échec."""
+    usage: dict | None = None
 
 
 def check_url(url: str) -> str:
@@ -140,7 +145,8 @@ async def list_models(engine: dict, allow_private: bool) -> list[str]:
     return sorted(str(m["id"]) for m in models if isinstance(m, dict) and m.get("id")) if isinstance(models, list) else []
 
 
-async def find_zones(engine: dict, page: dict, allow_private: bool) -> list[dict]:
+async def find_zones(engine: dict, page: dict, allow_private: bool) -> tuple[list[dict], dict | None]:
+    """Zones trouvées et tokens consommés."""
     fields = "\n".join(f"{i} : {label}" for i, label in enumerate(page["labels"])) or "(aucune)"
     who = "une société" if page["kind"] == "company" else "une personne"
     text = (f"Image de {page['width']} × {page['height']} pixels.\n\n"
@@ -173,7 +179,27 @@ async def find_zones(engine: dict, page: dict, allow_private: bool) -> list[dict
         status, data = await _call(engine, "POST", path, body, allow_private)
     if status != 200:
         raise _refusal(status, data)
-    return parse_zones(_answer(engine["format"], data), page)
+    usage = read_usage(data)
+    try:
+        return parse_zones(_answer(engine["format"], data), page), usage
+    except AiError as e:
+        e.usage = usage
+        raise
+
+
+def read_usage(data: dict) -> dict | None:
+    """Tokens annoncés par le moteur, None s'il n'en dit rien."""
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return None
+
+    def count(*names: str) -> int:
+        return sum(v for v in (usage.get(n) for n in names) if type(v) is int and v > 0)
+    # Anthropic compte le cache à part ; les deux formats n'ont aucun nom en commun.
+    sent = count("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "prompt_tokens")
+    # Certains moteurs ne comptent la réflexion que dans le total.
+    received = max(count("output_tokens", "completion_tokens"), count("total_tokens") - sent)
+    return {"input": sent, "output": received} if sent or received else None
 
 
 def _answer(kind: str, data: dict) -> str:

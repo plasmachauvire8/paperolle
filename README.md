@@ -7,6 +7,8 @@ Outils PDF simples et rapides, à héberger chez soi.
 - **Découper** : par plages, par extraction de pages ou toutes les N pages
 - **Compresser** : trois niveaux
 - **Modifier** : ajouter du texte, une signature ou une image, les tourner ; tourner, déplacer, supprimer des pages
+- **Onglets** : plusieurs fichiers ouverts à la fois
+- **Mes fichiers** : espace personnel chiffré, pour les comptes autorisés par l'administrateur
 - **Identités** : coordonnées, signatures et tampons de chaque personne ou société, insérés d'un clic
 
 *Self-hosted PDF tools (French UI). Source-available: free to use, also inside a company; no resale. See [License](#licence).*
@@ -50,13 +52,15 @@ Tous les réglages sont décrits dans [.env.example](.env.example). Pour une ins
 
 ### Sauvegarde
 
-Le volume `data` contient la base (`paperolle.db`) et, si `SECRET_KEY` est vide, la clé `secret.key`. Sans la clé,
-les identités et signatures sont illisibles : la sauvegarder, de préférence à part.
+Le volume `data` contient la base (`paperolle.db`), les fichiers conservés (`files/`) et, si `SECRET_KEY` est vide, la clé `secret.key`. Sans la clé,
+les identités, signatures et fichiers sont illisibles : la sauvegarder, de préférence à part.
 
 ## Mode vision (IA, facultatif)
 
 Dans « Modifier », un moteur d'IA repère les zones à remplir : celles que l'identité choisie connaît sont remplies, les
 autres sont surlignées et se remplissent d'un clic (`Tab` passe à la suivante). Une signature n'est jamais posée sans clic.
+« Fait à … » reçoit la ville de l'identité et « le … » la date du jour. Le nombre de tokens consommés s'affiche après
+chaque analyse, s'il est donné par le moteur.
 
 Rien n'est actif par défaut. Chaque compte choisit son moteur dans « Compte » (Claude, OpenAI, Mistral, Gemini,
 OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du réseau local comme Ollama :
@@ -64,7 +68,9 @@ OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du ré
 
 ## Sécurité et confidentialité
 
-- Aucun document n'est conservé : les fichiers sont supprimés dès le résultat envoyé.
+- Les documents traités sont supprimés dès le résultat envoyé. Seul un compte autorisé peut en conserver, par un choix
+  explicite, dans « Mes fichiers » : ils sont chiffrés sur le disque (AES-256-GCM), dans la limite de
+  `STORAGE_QUOTA_MB` par compte.
 - Les fichiers sont traités dans un conteneur sans réseau, sans accès aux comptes ni aux identités, chaque tâche dans
   un processus limité en temps et en mémoire.
 - Identités et signatures sont chiffrées en base et visibles de leur seul propriétaire dans l'application. La
@@ -92,6 +98,7 @@ bureautiques demandent LibreOffice ; leurs tests sont ignorés s'il est absent.
 |---|---|
 | `paperolle/main.py` | API web, sessions, protections |
 | `paperolle/store.py` | Base SQLite, chiffrement |
+| `paperolle/files.py` | Chiffrement des fichiers conservés |
 | `paperolle/runner.py`, `worker.py` | Lancement isolé des tâches |
 | `paperolle/jobs.py` | Opérations sur les fichiers |
 | `paperolle/ai.py` | Mode vision : appel du moteur d'IA |

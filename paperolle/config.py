@@ -32,6 +32,8 @@ class Settings:
     jobs_per_hour: int = field(default_factory=lambda: _int("JOBS_PER_HOUR", 300))
     # Moteurs IA du réseau local (Ollama…). Fermé par défaut : un compte pourrait sonder le réseau du serveur.
     ai_allow_private: bool = field(default_factory=lambda: _bool("AI_ALLOW_PRIVATE", False))
+    # Espace personnel de chaque compte autorisé par un administrateur
+    storage_quota_mb: int = field(default_factory=lambda: _int("STORAGE_QUOTA_MB", 500))
     source_url: str = field(default_factory=lambda: os.environ.get("SOURCE_URL", ""))
 
     @property

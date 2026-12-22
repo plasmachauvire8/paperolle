@@ -4,28 +4,78 @@ import { accountView, identitiesView } from "./account.js";
 import { adminView } from "./admin.js";
 import { homeView } from "./home.js";
 import { compressView, convertView, mergeView, splitView } from "./tools.js";
-import { editorView, hasEdits } from "./editor.js";
+import { editorView, forget, hasEdits, hasUnsaved } from "./editor.js";
+import { filesView } from "./files.js";
+import { isPdf } from "./pdf.js";
 
 const root = document.getElementById("app");
 export const TOOLS = {
   convert: ["Convertir", convertView], merge: ["Assembler", mergeView], split: ["Découper", splitView],
   compress: ["Compresser", compressView], edit: ["Modifier", editorView],
 };
-const PAGES = { home: ["Accueil", homeView], ...TOOLS, admin: ["Administration", adminView], identities: ["Identités", identitiesView], account: ["Compte", accountView] };
+const PAGES = { home: ["Accueil", homeView], ...TOOLS, admin: ["Administration", adminView], files: ["Mes fichiers", filesView], identities: ["Identités", identitiesView], account: ["Compte", accountView] };
 
-export const state = { server: null, files: [], results: [] };
+// files : fichiers ouverts, un par onglet ; active : onglet affiché ; skipped : décochés dans les listes.
+export const state = { server: null, files: [], active: null, skipped: new Set(), results: [] };
 let cleanup = null;
+let owner = null; // compte à qui appartiennent les fichiers ouverts
+const tabs = h("div.tabs", { role: "group", ariaLabel: "Fichiers ouverts" });
+const currentPage = () => location.hash.slice(1);
 
 export const go = (page) => { if (location.hash === `#${page}`) render(); else location.hash = page; };
 
 export function addFiles(list) {
   const { max_upload_mb: max, max_files: count } = state.server;
+  const before = state.files.length;
   for (const file of list) {
     if (state.files.length >= count) { toast(`${count} fichiers maximum.`, true); break; }
     if (file.size > max * 1048576) toast(`« ${file.name} » dépasse ${max} Mo.`, true);
     else state.files.push(file);
   }
+  const added = state.files.length > before;
+  if (added) state.active = state.files[before];
   render();
+  return added;
+}
+
+/** Affiche un fichier : dans l'outil en cours s'il travaille sur un seul fichier, sinon dans l'éditeur. */
+export function activate(file) {
+  state.active = file;
+  if (["edit", "split"].includes(currentPage())) render();
+  else go("edit");
+}
+
+/** Remplace un fichier ouvert par sa version convertie, dans le même onglet. */
+export function replaceFile(old, file) {
+  const index = state.files.indexOf(old);
+  if (index < 0) state.files.push(file); else state.files[index] = file;
+  state.active = file;
+  render();
+}
+
+export function closeFiles(files) {
+  const edited = files.filter(hasUnsaved);
+  if (edited.length && !confirm(`Fermer et perdre les modifications de ${edited.map((f) => `« ${f.name} »`).join(", ")} ?`)) return;
+  const index = state.files.indexOf(state.active);
+  files.forEach((file) => { forget(file); state.skipped.delete(file); });
+  state.files = state.files.filter((f) => !files.includes(f));
+  if (!state.files.includes(state.active)) state.active = state.files[Math.min(Math.max(index, 0), state.files.length - 1)] || null;
+  render();
+}
+
+export function drawTabs() {
+  tabs.hidden = !state.files.length;
+  const single = ["edit", "split"].includes(currentPage());
+  const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: () => addFiles(picker.files) });
+  tabs.replaceChildren(...state.files.map((file) => {
+    const edited = hasUnsaved(file);
+    return h("div.tab" + (file === state.active && single ? ".on" : ""),
+      h("button.open", { type: "button", title: edited ? `${file.name} (modifié)` : file.name, "aria-current": file === state.active && single ? "true" : undefined,
+        onclick: () => activate(file), onauxclick: (e) => { if (e.button === 1) closeFiles([file]); } },
+      edited && h("span.dot", { ariaLabel: "modifié", role: "img" }, "●"), h("span", file.name)),
+      h("button.close", { type: "button", title: "Fermer", ariaLabel: `Fermer ${file.name}`, onclick: () => closeFiles([file]) }, "✕"));
+  }), h("button.add", { type: "button", title: "Ouvrir des fichiers", ariaLabel: "Ouvrir des fichiers", onclick: () => picker.click() }, "+"), picker);
+  tabs.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 export function render() {
@@ -33,19 +83,21 @@ export function render() {
   cleanup = null;
   if (!state.server.user) return root.replaceChildren(loginView());
   if (state.server.user.must_change) return root.replaceChildren(firstPasswordView());
-  const { admin } = state.server.user;
-  const wanted = location.hash.slice(1);
-  const current = Object.hasOwn(PAGES, wanted) && (wanted !== "admin" || admin) ? wanted : "home";
+  const { admin, can_store: canStore, has_files: hasFiles } = state.server.user;
+  const wanted = currentPage();
+  const allowed = { admin, files: canStore || hasFiles };
+  const current = Object.hasOwn(PAGES, wanted) && (allowed[wanted] ?? true) ? wanted : "home";
   const link = ([key, [label]]) => h("a", { href: `#${key}`, "aria-current": key === current ? "page" : undefined }, label);
   const main = h("main");
   root.replaceChildren(
     h("header",
       h("a.brand", { href: "#home", title: "Accueil", "aria-current": current === "home" ? "page" : undefined }, h("img", { src: "icon.svg", alt: "", width: 24, height: 24 }), state.server.app),
       h("nav", { ariaLabel: "Outils" }, Object.entries(TOOLS).map(link)),
-      h("nav.side", { ariaLabel: "Compte" }, ["identities", admin && "admin", "account"].filter(Boolean).map((k) => link([k, PAGES[k]])))),
-    main,
-    h("footer", `${state.server.app} ${state.server.version} · aucun document conservé sur le serveur`,
+      h("nav.side", { ariaLabel: "Compte" }, [allowed.files && "files", "identities", admin && "admin", "account"].filter(Boolean).map((k) => link([k, PAGES[k]])))),
+    tabs, main,
+    h("footer", `${state.server.app} ${state.server.version} · ${allowed.files ? "seuls les fichiers de « Mes fichiers » sont conservés" : "aucun document conservé"} sur le serveur`,
       state.server.source && [" · ", h("a", { href: state.server.source, rel: "noreferrer" }, "code source")]));
+  drawTabs();
   cleanup = PAGES[current][1](main) || null;
 }
 
@@ -105,6 +157,13 @@ function firstPasswordView() {
 export async function start() {
   state.server = await api("GET", "state");
   document.title = state.server.app;
+  const { user } = state.server;
+  // Session expirée puis autre compte dans la même page : ses prédécesseurs ne lui laissent rien.
+  if (user && owner !== null && owner !== user.id) {
+    state.files.forEach(forget);
+    Object.assign(state, { files: [], active: null, skipped: new Set(), results: [] });
+  }
+  if (user) owner = user.id;
   render();
 }
 

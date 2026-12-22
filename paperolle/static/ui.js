@@ -34,18 +34,18 @@ export function size(bytes) {
 export const session = { onExpired: () => {} };
 
 async function failure(response) {
-  let message = `Erreur ${response.status}`;
-  try { message = (await response.json()).error || message; } catch { /* réponse non JSON */ }
+  let data = {};
+  try { data = await response.json(); } catch { /* réponse non JSON */ }
   if (response.status === 401) session.onExpired();
-  return new Error(message);
+  return Object.assign(new Error(data.error || `Erreur ${response.status}`), { data });
 }
 
 export async function api(method, path, body, headers = {}) {
-  const isForm = body instanceof FormData;
+  const raw = body instanceof FormData || body instanceof Blob; // envoyé tel quel
   const response = await fetch(`/api/${path}`, {
     method,
-    headers: { "X-Requested-With": "paperolle", ...(body && !isForm ? { "Content-Type": "application/json" } : {}), ...headers },
-    body: body && !isForm ? JSON.stringify(body) : body,
+    headers: { "X-Requested-With": "paperolle", ...(body && !raw ? { "Content-Type": "application/json" } : {}), ...headers },
+    body: body && !raw ? JSON.stringify(body) : body,
   });
   if (!response.ok) throw await failure(response);
   return response.json();

@@ -92,7 +92,7 @@ def test_preset_needs_token(client):
 def test_openai_format(local, engine):
     configure(local, engine)
     r = local.post("/api/ai/page", json=PAGE | {"hint": "je suis le locataire"})
-    assert r.json() == {"zones": [ZONE]}, r.text
+    assert r.json() == {"zones": [ZONE], "usage": None}, r.text
     path, _, body = engine.seen[0]
     assert path == "/v1/chat/completions" and body["model"] == "vision-1"
     assert "locataire" in body["messages"][1]["content"][1]["text"]
@@ -102,7 +102,7 @@ def test_anthropic_format(local, engine):
     engine.reply = lambda path, body: (200, {"stop_reason": "end_turn", "content": [
         {"type": "thinking", "thinking": ""}, {"type": "text", "text": json.dumps({"zones": [ZONE]})}]})
     configure(local, engine, format="anthropic")
-    assert local.post("/api/ai/page", json=PAGE).json() == {"zones": [ZONE]}
+    assert local.post("/api/ai/page", json=PAGE).json()["zones"] == [ZONE]
     path, headers, body = engine.seen[0]
     assert path == "/v1/messages" and headers["x-api-key"] == "jeton-secret" and "Authorization" not in headers
     assert body["output_config"]["format"]["type"] == "json_schema"
@@ -115,7 +115,7 @@ def test_retry_without_schema(local, engine):
     normal = engine.reply
     engine.reply = lambda path, body: (400, {"error": "schema"}) if "response_format" in body else normal(path, body)
     configure(local, engine)
-    assert local.post("/api/ai/page", json=PAGE).json() == {"zones": [ZONE]}
+    assert local.post("/api/ai/page", json=PAGE).json()["zones"] == [ZONE]
 
 
 def test_errors_do_not_close_the_session(local, engine):
@@ -152,3 +152,28 @@ def test_answers_are_checked():
     assert (found[0]["x0"], found[0]["x1"]) == (0, 100)
     with pytest.raises(ai.AiError):
         ai.parse_zones("désolé", page)
+
+
+@pytest.mark.parametrize("usage,expected", [
+    ({"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500}, {"input": 1200, "output": 300}),
+    ({"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 2000}, {"input": 1200, "output": 800}),
+    ({"input_tokens": 10, "cache_read_input_tokens": 990, "output_tokens": 50}, {"input": 1000, "output": 50}),
+    ({"prompt_tokens": "x", "completion_tokens": None}, None), ("rien", None),
+])
+def test_usage(usage, expected):
+    assert ai.read_usage({"usage": usage}) == expected
+
+
+def test_usage_is_reported_even_on_failure(local, engine):
+    engine.reply = lambda path, body: (200, {"usage": {"prompt_tokens": 900, "completion_tokens": 100}, "choices": [
+        {"finish_reason": "length", "message": {"content": "{"}}]})
+    configure(local, engine)
+    r = local.post("/api/ai/page", json=PAGE)
+    assert r.status_code == 422 and r.json()["usage"] == {"input": 900, "output": 100}
+
+
+def test_place_and_split_date():
+    page = {"width": 900, "height": 1200, "labels": ["Nom"]}
+    zones = [ZONE | {"kind": "place"}, ZONE | {"kind": "date", "part": "year_end"}]
+    found = ai.parse_zones(json.dumps({"zones": zones}), page)
+    assert [(z["kind"], z["field"], z["part"]) for z in found] == [("place", -1, "all"), ("date", -1, "year_end")]

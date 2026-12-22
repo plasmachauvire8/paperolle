@@ -1,7 +1,8 @@
 // Convertir, assembler, découper, compresser.
 import { actionButton, choice, download, field, fill, h, runTool, size, toast } from "./ui.js";
 import { drawPage, isImage, isPdf, lazy, openPdf } from "./pdf.js";
-import { addFiles, go, render, state } from "./app.js";
+import { addFiles, closeFiles, go, render, replaceFile, state } from "./app.js";
+import { keepButton } from "./files.js";
 
 const options = { pageMode: "a4", level: "medium", split: "ranges", every: 1, ranges: "" };
 const rotations = new WeakMap(); // rotation choisie pour chaque fichier à assembler
@@ -26,42 +27,65 @@ function deliver({ file, info }, note = "") {
 
 function results() {
   if (!state.results.length) return null;
-  const reuse = (file, page) => { state.files = [file]; go(page); };
+  const reuse = (file, page) => {
+    if (!state.files.includes(file)) state.files.push(file);
+    state.active = file;
+    // « Compresser » porte sur la liste : seul ce fichier y reste coché.
+    if (page === "compress") state.skipped = new Set(state.files.filter((f) => f !== file));
+    go(page);
+  };
   return h("section.results", h("h2", "Résultats"), state.results.map(({ file, note }) =>
     h("div.row", h("span.name", file.name), h("span.muted", note || size(file.size)),
-      h("button", { onclick: () => download(file) }, "Télécharger"),
+      h("button", { onclick: () => download(file) }, "Télécharger"), keepButton(file),
       isPdf(file) && [
         h("button", { onclick: () => reuse(file, "edit") }, "Modifier"),
         h("button", { onclick: () => reuse(file, "compress") }, "Compresser")])));
 }
 
+const some = (files) => {
+  if (!files.length) throw new Error("Cochez au moins un fichier.");
+  return files;
+};
 const progress = (say) => (p) => say(p < 1 ? `Envoi ${Math.round(p * 100)} %` : "Traitement…");
 
-function remove(file) {
-  state.files = state.files.filter((f) => f !== file);
-  render();
+const remove = (file) => closeFiles([file]);
+const chosen = (files) => files.filter((f) => !state.skipped.has(f));
+
+const tick = (file) => h("input", {
+  type: "checkbox", checked: !state.skipped.has(file), ariaLabel: `Inclure ${file.name}`, title: "Inclure",
+  onchange: (e) => { if (e.target.checked) state.skipped.delete(file); else state.skipped.add(file); render(); },
+});
+
+/** Un outil qui travaille sur un PDF reçoit un autre type de fichier : proposer de le convertir. */
+export function offerConversion(main, file) {
+  fill(main, h("p.notice", `« ${file.name} » n'est pas un PDF.`), h("div.actions",
+    actionButton("Le convertir en PDF", async (say) => {
+      const { file: pdf } = await runTool("convert", [file], { page_mode: options.pageMode }, progress(say));
+      replaceFile(file, pdf);
+    })));
 }
 
 function fileRows(files) {
   return h("div.rows", files.map((file) => h("div.row",
-    h("span.name", file.name), h("span.muted", size(file.size)),
+    files.length > 1 && tick(file), h("span.name", file.name), h("span.muted", size(file.size)),
     h("button.icon", { onclick: () => remove(file), ariaLabel: `Retirer ${file.name}`, title: "Retirer" }, "✕"))));
 }
 
 const pageMode = () => field("Pages créées à partir d'images",
   choice("page-mode", { a4: "A4", image: "Taille de l'image" }, options.pageMode, (v) => { options.pageMode = v; }));
 
-const clearButton = () => h("button.link", { onclick: () => { state.files = []; render(); } }, "Tout retirer");
+const clearButton = () => h("button.link", { onclick: () => closeFiles(state.files) }, "Tout fermer");
 
 // --- Convertir ---
 export function convertView(main) {
   const { files } = state;
+  const picked = chosen(files);
   fill(main, h("h1", "Convertir en PDF"),
     dropZone("Images, Word, Excel, PowerPoint, LibreOffice, HTML, Markdown, e-mails, texte…"),
     !files.length ? "" : [fileRows(files), pageMode(), h("div.actions",
-      actionButton(files.length > 1 ? `Convertir ${files.length} fichiers` : "Convertir", async (say) =>
-        deliver(await runTool("convert", files, { page_mode: options.pageMode }, progress(say)))),
-      files.length > 1 && h("button", { onclick: () => go("merge") }, "Plutôt un seul PDF"), clearButton())],
+      actionButton(picked.length > 1 ? `Convertir ${picked.length} fichiers` : "Convertir", async (say) =>
+        deliver(await runTool("convert", some(picked), { page_mode: options.pageMode }, progress(say)))),
+      picked.length > 1 && h("button", { onclick: () => go("merge") }, "Plutôt un seul PDF"), clearButton())],
     results() || "");
 }
 
@@ -85,7 +109,7 @@ export function mergeView(main) {
       rotations.set(file, value);
       preview.style.transform = `rotate(${value}deg)`;
     };
-    const card = h("div.card", {
+    const card = h("div.card" + (state.skipped.has(file) ? ".off" : ""), {
       draggable: true,
       ondragstart: (e) => { dragged = i; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", file.name); },
       ondragover: () => dragged !== null && card.classList.add("over"),
@@ -93,7 +117,7 @@ export function mergeView(main) {
       ondragend: () => { dragged = null; },
       ondrop: (e) => { if (dragged === null) return; e.preventDefault(); e.stopPropagation(); move(dragged, i); },
     },
-    h("div.frame", preview), h("div.caption", { title: file.name }, `${i + 1}. ${file.name}`),
+    h("div.frame", preview), h("label.caption", { title: file.name }, files.length > 1 && tick(file), ` ${i + 1}. ${file.name}`),
     h("div.tools",
       h("button.icon", { onclick: () => move(i, i - 1), disabled: !i, ariaLabel: "Avancer", title: "Avancer" }, "←"),
       h("button.icon", { onclick: () => rotate(-90), ariaLabel: "Tourner à gauche", title: "Tourner à gauche" }, "↺"),
@@ -105,9 +129,9 @@ export function mergeView(main) {
   fill(main, h("h1", "Assembler en un seul PDF"), dropZone("Images, PDF et documents, mélangés si besoin"),
     !files.length ? "" : [h("p.muted", "Glissez les vignettes pour changer l'ordre."), grid,
       h("div.columns", field("Nom du PDF", name), pageMode()),
-      h("div.actions", actionButton("Assembler", async (say) => deliver(await runTool("merge", files, {
+      h("div.actions", actionButton("Assembler", async (say) => deliver(await runTool("merge", some(chosen(files)), {
         name: `${name.value.trim() || "assemblage"}.pdf`, page_mode: options.pageMode,
-        rotations: files.map((f) => ((rotations.get(f) || 0) % 360 + 360) % 360),
+        rotations: chosen(files).map((f) => ((rotations.get(f) || 0) % 360 + 360) % 360),
       }, progress(say)))), clearButton())],
     results() || "");
 }
@@ -127,22 +151,15 @@ async function thumbnail(file, box) {
   box.append(h("span.ext", file.name.split(".").pop().slice(0, 5)));
 }
 
-/** Choix du PDF quand plusieurs sont chargés. */
-export function pickPdf(files, current, onchange) {
-  return files.length > 1 && field("Fichier", h("select", { onchange: (e) => onchange(files[e.target.value]) },
-    files.map((f, i) => h("option", { value: i, selected: f === current }, f.name))));
-}
-
 // --- Découper ---
 let splitFile = null;
 
 export function splitView(main) {
-  const files = state.files.filter(isPdf);
-  if (!files.includes(splitFile)) { [splitFile] = files; options.ranges = ""; }
-  const file = splitFile;
+  const file = state.active;
+  if (file !== splitFile) { splitFile = file; options.ranges = ""; }
   fill(main, h("h1", "Découper un PDF"), dropZone("Un fichier PDF"));
-  if (state.files.length && !file) fill(main, h("p.notice", "Aucun PDF dans la liste. Convertissez d'abord vos fichiers."));
-  if (!file) return void fill(main, results());
+  if (file && !isPdf(file)) offerConversion(main, file);
+  if (!file || !isPdf(file)) return void fill(main, results());
 
   const grid = h("div.grid.pages");
   const ranges = h("input", { value: options.ranges, placeholder: "1-3, 5, 8-", oninput: () => { options.ranges = ranges.value; mark(); } });
@@ -191,11 +208,10 @@ export function splitView(main) {
     mark();
   };
 
-  fill(main, ...[pickPdf(files, file, (f) => { splitFile = f; options.ranges = ""; render(); }) || "",
-    choice("split-mode", { ranges: "Par plages", extract: "Extraire des pages", every: "Toutes les N pages" }, options.split,
+  fill(main, ...[choice("split-mode", { ranges: "Par plages", extract: "Extraire des pages", every: "Toutes les N pages" }, options.split,
       (v) => { options.split = v; draw(); }), settings,
     h("div.actions", actionButton("Découper", async (say) => deliver(await runTool("split", [file],
-      { mode: options.split, ranges: options.ranges, every: options.every }, progress(say)))), clearButton()),
+      { mode: options.split, ranges: options.ranges, every: options.every }, progress(say))))),
     grid, results() || ""]);
   draw();
 
@@ -225,7 +241,7 @@ export function compressView(main) {
     !files.length ? "" : [fileRows(files),
       choice("level", { light: "Légère (impression)", medium: "Équilibrée", strong: "Forte (écran)" }, options.level, (v) => { options.level = v; }),
       h("div.actions", actionButton("Compresser", async (say) => {
-        const result = await runTool("compress", files, { level: options.level }, progress(say));
+        const result = await runTool("compress", some(chosen(files)), { level: options.level }, progress(say));
         const { before, after } = result.info;
         deliver(result, after < before
           ? `${size(before)} → ${size(after)} (−${Math.round((1 - after / before) * 100)} %)`

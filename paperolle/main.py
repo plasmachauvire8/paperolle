@@ -1,6 +1,6 @@
 """Application web : comptes, identités et relais des tâches PDF.
 
-Aucun document n'est conservé : le résultat est supprimé dès qu'il est envoyé.
+Le résultat d'une tâche est supprimé dès qu'il est envoyé. Seuls les comptes autorisés peuvent conserver des fichiers.
 """
 import hmac
 import ipaddress
@@ -59,6 +59,7 @@ class UserChange(BaseModel):
     password: str | None = Field(None, min_length=12, max_length=256)
     is_admin: bool | None = None
     disabled: bool | None = None
+    can_store: bool | None = None
 
 
 class PasswordChange(BaseModel):
@@ -146,7 +147,7 @@ class Guard:
         # Un formulaire d'un autre site ne peut pas poser cet en-tête : protection CSRF.
         if scope["method"] not in ("GET", "HEAD") and headers.get(b"x-requested-with") != b"paperolle":
             return await refuse(403, "Requête refusée.")
-        big = path.startswith("/api/tools/") or path.endswith("/images")
+        big = path.startswith("/api/tools/") or path.endswith("/images") or path == "/api/files"
         limit = self.upload + 5 * 1024 * 1024 if big else 256 * 1024
         if path == "/api/ai/page":
             limit = 12 * 1024 * 1024
@@ -178,7 +179,7 @@ def client_key(request: Request) -> str:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
-    store = Store(settings.data_dir, settings.secret_key, settings.session_days)
+    store = Store(settings.data_dir, settings.secret_key, settings.session_days, settings.storage_quota_mb * 1024 * 1024)
     runner = Runner(settings)
     cookie = "__Host-session" if settings.cookie_secure else "session"
     by_ip, by_account = RateLimit(30, 900), RateLimit(8, 900)
@@ -213,7 +214,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(ai.AiError)
     async def ai_error(_, e: ai.AiError):
-        return JSONResponse({"error": str(e)}, 422)
+        return JSONResponse({"error": str(e), "usage": e.usage}, 422)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_, e: RequestValidationError):
@@ -267,7 +268,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "setup": not store.has_users(), "registration": settings.allow_registration,
                 "max_upload_mb": settings.max_upload_mb, "max_files": settings.max_files,
                 "user": user and {"id": user["id"], "username": user["username"], "admin": bool(user["is_admin"]),
-                                  "must_change": bool(user["must_change"])}}
+                                  "must_change": bool(user["must_change"]),
+                                  "can_store": bool(user["can_store"]), "has_files": bool(user["has_files"])}}
 
     @app.post("/api/setup")
     def setup(body: Setup, request: Request, response: Response):
@@ -320,7 +322,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def change_user(user_id: int, body: UserChange, _=Depends(admin)):
         # Mot de passe provisoire : la personne devra choisir le sien.
         store.update_user(user_id, password=body.password, must_change=True,
-                          is_admin=body.is_admin, disabled=body.disabled)
+                          is_admin=body.is_admin, disabled=body.disabled, can_store=body.can_store)
         return {"ok": True}
 
     @app.post("/api/users/{user_id}/logout")
@@ -374,6 +376,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.delete("/api/images/{image_id}")
     def remove_image(image_id: int, user=Depends(current_user)):
         store.delete_image(user["id"], image_id)
+        return {"ok": True}
+
+    # --- Fichiers conservés ---
+    @app.get("/api/files")
+    def list_files(user=Depends(current_user)):
+        return {"files": store.list_files(user["id"]), "quota": store.quota, "can_store": bool(user["can_store"])}
+
+    @app.post("/api/files")
+    async def keep_file(request: Request, user=Depends(current_user)):
+        if not user["can_store"]:
+            raise HTTPException(403, "Votre compte n'est pas autorisé à conserver des fichiers.")
+        name = re.sub(r"[\x00-\x1f\x7f/\\\\]", "", unquote(request.headers.get("x-name", ""))).strip()[:200] or "document"
+        media = request.headers.get("content-type", "")[:100]
+        writer = await run_in_threadpool(store.new_file)
+        try:
+            async for chunk in request.stream():
+                if writer.size + len(chunk) > min(settings.max_upload, store.quota):
+                    raise HTTPException(413, "Fichier trop volumineux.")
+                await run_in_threadpool(writer.write, chunk)
+            if not writer.size:
+                raise HTTPException(422, "Fichier vide.")
+            return {"id": await run_in_threadpool(store.keep_file, user["id"], name, media, writer)}
+        except BaseException:
+            writer.abort()
+            raise
+
+    @app.get("/api/files/{file_id}")
+    def get_file(file_id: int, user=Depends(current_user)):
+        found = store.open_file(user["id"], file_id)
+        if not found:
+            raise HTTPException(404, "Fichier introuvable.")
+        size, content = found
+        return StreamingResponse(content, media_type="application/octet-stream",
+                                 headers={"Content-Length": str(size), "Content-Disposition": "attachment"})
+
+    @app.delete("/api/files/{file_id}")
+    def remove_file(file_id: int, user=Depends(current_user)):
+        store.delete_file(user["id"], file_id)
         return {"ok": True}
 
     # --- Mode vision ---
@@ -430,7 +470,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not engine:
             raise HTTPException(400, "Configurez d'abord un moteur IA dans « Compte ».")
         count_ai_call(user)
-        return {"zones": await ai.find_zones(engine, body.model_dump(), settings.ai_allow_private)}
+        zones, usage = await ai.find_zones(engine, body.model_dump(), settings.ai_allow_private)
+        return {"zones": zones, "usage": usage}
 
     # --- Outils ---
     async def run_job(op: str, request: Request, user: dict, max_files: int) -> Response:

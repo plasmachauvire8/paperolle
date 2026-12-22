@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -16,6 +17,8 @@ from pathlib import Path
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from cryptography.fernet import Fernet
+
+from . import files
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -26,7 +29,8 @@ CREATE TABLE IF NOT EXISTS users (
   disabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   last_login INTEGER,
-  must_change INTEGER NOT NULL DEFAULT 0
+  must_change INTEGER NOT NULL DEFAULT 0,
+  can_store INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -48,6 +52,15 @@ CREATE TABLE IF NOT EXISTS engines (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   data BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  disk_name TEXT NOT NULL UNIQUE,
+  meta BLOB NOT NULL,
+  size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_user ON files(user_id);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS identities_user ON identities(user_id);
 CREATE INDEX IF NOT EXISTS images_identity ON images(identity_id);
@@ -67,21 +80,31 @@ def _token_hash(token: str) -> str:
 
 
 class Store:
-    def __init__(self, data_dir: Path, secret_key: str = "", session_days: int = 14):
+    def __init__(self, data_dir: Path, secret_key: str = "", session_days: int = 14, quota: int = 500 * 1024 * 1024):
         data_dir.mkdir(parents=True, exist_ok=True)
         self.path = data_dir / "paperolle.db"
         self.session_seconds = session_days * 86400
-        self._fernet = Fernet(self._load_key(data_dir / "secret.key", secret_key))
+        self.quota = quota
+        self.files_dir = data_dir / "files"
+        self.files_dir.mkdir(mode=0o700, exist_ok=True)
+        key = self._load_key(data_dir / "secret.key", secret_key)
+        self._fernet, self._file_key = Fernet(key), base64.urlsafe_b64decode(key)
         with self._db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-            # Bases créées avant la version 0.3.
+            # Bases créées par une version antérieure.
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
-            for name, kind in (("last_login", "INTEGER"), ("must_change", "INTEGER NOT NULL DEFAULT 0")):
+            for name, kind in (("last_login", "INTEGER"), ("must_change", "INTEGER NOT NULL DEFAULT 0"),
+                               ("can_store", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     db.execute(f"ALTER TABLE users ADD COLUMN {name} {kind}")
+            known = {row["disk_name"] for row in db.execute("SELECT disk_name FROM files")}
         if os.name == "posix":
             os.chmod(self.path, 0o600)
+        # Envois interrompus par un arrêt : aucun n'est en cours au démarrage.
+        for path in self.files_dir.iterdir():
+            if path.name not in known:
+                path.unlink()
 
     @staticmethod
     def _load_key(path: Path, secret_key: str) -> bytes:
@@ -130,7 +153,8 @@ class Store:
     def list_users(self) -> list[dict]:
         with self._db() as db:
             rows = db.execute(
-                "SELECT id, username, is_admin, disabled, created_at, last_login, must_change, "
+                "SELECT id, username, is_admin, disabled, created_at, last_login, must_change, can_store, "
+                "(SELECT COALESCE(SUM(size), 0) FROM files WHERE user_id=users.id) AS stored, "
                 "(SELECT COUNT(*) FROM sessions WHERE user_id=users.id AND expires_at>?) AS sessions, "
                 "(SELECT COUNT(*) FROM identities WHERE user_id=users.id) AS identities "
                 "FROM users ORDER BY username COLLATE NOCASE", (int(time.time()),))
@@ -146,7 +170,8 @@ class Store:
         return dict(row) if row and not row["disabled"] else None
 
     def update_user(self, user_id: int, *, password: str | None = None, must_change: bool = False,
-                    is_admin: bool | None = None, disabled: bool | None = None) -> None:
+                    is_admin: bool | None = None, disabled: bool | None = None,
+                    can_store: bool | None = None) -> None:
         hashed = _hasher.hash(password) if password else None
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -156,6 +181,8 @@ class Store:
                 db.execute("UPDATE users SET password=?, must_change=? WHERE id=?", (hashed, int(must_change), user_id))
             if is_admin is not None:
                 db.execute("UPDATE users SET is_admin=? WHERE id=?", (int(is_admin), user_id))
+            if can_store is not None:
+                db.execute("UPDATE users SET can_store=? WHERE id=?", (int(can_store), user_id))
             if disabled is not None:
                 db.execute("UPDATE users SET disabled=? WHERE id=?", (int(disabled), user_id))
             if hashed or disabled:
@@ -165,8 +192,11 @@ class Store:
     def delete_user(self, user_id: int) -> None:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
+            names = [r["disk_name"] for r in db.execute("SELECT disk_name FROM files WHERE user_id=?", (user_id,))]
             db.execute("DELETE FROM users WHERE id=?", (user_id,))
             self._require_admin(db)
+        for name in names:
+            (self.files_dir / name).unlink(missing_ok=True)
 
     @staticmethod
     def _require_admin(db) -> None:
@@ -187,7 +217,8 @@ class Store:
     def session_user(self, token: str) -> dict | None:
         with self._db() as db:
             row = db.execute(
-                "SELECT u.id, u.username, u.is_admin, u.must_change FROM sessions s JOIN users u ON u.id=s.user_id "
+                "SELECT u.id, u.username, u.is_admin, u.must_change, u.can_store, "
+                "EXISTS(SELECT 1 FROM files WHERE user_id=u.id) AS has_files FROM sessions s JOIN users u ON u.id=s.user_id "
                 "WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0",
                 (_token_hash(token), int(time.time())),
             ).fetchone()
@@ -200,6 +231,50 @@ class Store:
     def close_sessions(self, user_id: int) -> None:
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    # --- Fichiers conservés ------------------------------------------------
+    def list_files(self, user_id: int) -> list[dict]:
+        with self._db() as db:
+            rows = db.execute("SELECT id, meta, size, created_at FROM files WHERE user_id=? ORDER BY id DESC",
+                              (user_id,)).fetchall()
+        return [{"id": r["id"], **self._unseal(r["meta"]), "size": r["size"], "created_at": r["created_at"]} for r in rows]
+
+    def new_file(self) -> files.Writer:
+        if shutil.disk_usage(self.files_dir).free < 512 * 1024 * 1024:
+            raise StoreError("Le disque du serveur est presque plein.")
+        return files.Writer(self.files_dir, self._file_key)
+
+    def keep_file(self, user_id: int, name: str, media: str, writer: files.Writer) -> int:
+        """Enregistre un envoi terminé. En cas de refus, rien ne reste sur le disque."""
+        path = writer.finish()
+        try:
+            with self._db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                used, count = db.execute("SELECT COALESCE(SUM(size), 0), COUNT(*) FROM files WHERE user_id=?",
+                                         (user_id,)).fetchone()
+                if used + writer.size > self.quota:
+                    raise StoreError(f"Espace personnel plein ({self.quota // 1048576} Mo) : supprimez des fichiers.")
+                if count >= 2000:
+                    raise StoreError("2000 fichiers maximum.")
+                return db.execute(
+                    "INSERT INTO files(user_id, disk_name, meta, size, created_at) VALUES (?,?,?,?,?)",
+                    (user_id, path.name, self._seal({"name": name, "type": media}), writer.size, int(time.time())),
+                ).lastrowid
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+    def open_file(self, user_id: int, file_id: int):
+        """(taille, contenu déchiffré au fil de l'eau) ou None."""
+        with self._db() as db:
+            row = db.execute("SELECT disk_name, size FROM files WHERE id=? AND user_id=?", (file_id, user_id)).fetchone()
+        return (row["size"], files.read(self.files_dir / row["disk_name"], self._file_key)) if row else None
+
+    def delete_file(self, user_id: int, file_id: int) -> None:
+        with self._db() as db:
+            row = db.execute("DELETE FROM files WHERE id=? AND user_id=? RETURNING disk_name", (file_id, user_id)).fetchone()
+        if row:
+            (self.files_dir / row["disk_name"]).unlink(missing_ok=True)
 
     # --- Moteur IA ---------------------------------------------------------
     def get_engine(self, user_id: int) -> dict | None:

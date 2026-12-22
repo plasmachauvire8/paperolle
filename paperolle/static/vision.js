@@ -50,12 +50,12 @@ export async function findZones(source, page, identity, labels, hint) {
   const viewport = source.getViewport({ scale, rotation: angle });
   const canvas = h("canvas", { width: Math.round(viewport.width), height: Math.round(viewport.height) });
   await source.render({ canvas, viewport, background: "#fff" }).promise;
-  const { zones } = await api("POST", "ai/page", {
+  const { zones, usage } = await api("POST", "ai/page", {
     image: canvas.toDataURL("image/jpeg", 0.92).split(",")[1], width: canvas.width, height: canvas.height,
     texts: await readTexts(source, viewport), labels, kind: identity.kind, hint,
   });
   const r = (-angle * Math.PI) / 180;
-  return zones.map(({ x0, y0, x1, y1, ...zone }) => {
+  const placed = zones.map(({ x0, y0, x1, y1, ...zone }) => {
     const [w, hgt] = [(x1 - x0) / scale, (y1 - y0) / scale];
     // Décalage depuis le centre de la page affichée, ramené dans la page non tournée.
     const dx = (x0 + x1) / 2 / scale - natural.width / 2;
@@ -66,6 +66,30 @@ export async function findZones(source, page, identity, labels, hint) {
       y: page.h / 2 + dx * Math.sin(r) + dy * Math.cos(r) - hgt / 2,
     };
   });
+  return { zones: placed, usage };
+}
+
+/** Ville de l'identité, pour « Fait à … » : champ « Ville », sinon ce qui suit un code postal dans une adresse. */
+export function cityOf(identity) {
+  const rank = ({ label }) => (/ville|commune|localité|city/i.test(label) ? 0 : /adresse|siège|domicile|address/i.test(label) ? 1 : 2);
+  const fields = identity.fields.filter((f) => f.value && rank(f) < 2).sort((a, b) => rank(a) - rank(b));
+  const clean = (city) => city.replace(/\s+cedex\b.*$/i, "").replace(/[\s,;-]+$/, "").trim();
+  for (const f of fields) {
+    for (const line of f.value.split(/[\n,;]/).reverse()) {
+      const match = line.match(/(?:^|\s)(?:[A-Z]{1,2}-)?(?:\d{4,5}|\d{2} \d{3})\s+(?!(?:bis|ter|rue|route|avenue|av\.|chemin|boulevard|bd|place|allée|impasse|quai|cours|square|lieu)\b)(\D+?)(?:\s+\d{1,2})?(?:\s+cedex.*)?$/i);
+      if (match) return clean(match[1]);
+    }
+    if (rank(f) === 0 && !/\d/.test(f.value)) return clean(f.value.split("\n")[0]);
+  }
+  return "";
+}
+
+/** Date du jour, ou la partie demandée par une case. */
+export function today(part = "all") {
+  const now = new Date();
+  const two = (n) => String(n).padStart(2, "0");
+  const year = String(now.getFullYear());
+  return { day: two(now.getDate()), month: two(now.getMonth() + 1), year, year_end: year.slice(2) }[part] || now.toLocaleDateString("fr-FR");
 }
 
 /** Partie demandée d'une information ; vide si on ne sait pas la séparer sans risque. */
