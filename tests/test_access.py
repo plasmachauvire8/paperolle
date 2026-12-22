@@ -137,6 +137,32 @@ def test_accounts_admin(client):
     assert bob.post("/api/login", json={"username": "bob", "password": PASSWORD + " choisi"}).status_code == 403
 
 
+def test_account_deleted_by_its_owner(client, tmp_path):
+    assert client.post("/api/account/delete", json={"password": PASSWORD}).status_code == 400  # dernier administrateur
+    uid = client.post("/api/users", json={"username": "bob", "password": PASSWORD}).json()["id"]
+    client.patch(f"/api/users/{uid}", json={"can_store": True})
+    bob, password = login(client.app, "bob"), PASSWORD + " choisi"
+    iid = bob.post("/api/identities", json=IDENTITY).json()["id"]
+    assert bob.post(f"/api/identities/{iid}/images", files=[("files", ("s.png", make_image()))]).status_code == 200
+    assert bob.post("/api/files", content=b"contenu", headers={"X-Name": "a.txt"}).status_code == 200
+    assert bob.post("/api/account/delete", json={"password": "faux"}).status_code == 403
+    assert len(bob.get("/api/identities").json()) == 1
+    other = login(client.app, "bob", password)
+    assert bob.post("/api/account/delete", json={"password": password}).status_code == 200
+    assert other.get("/api/identities").status_code == 401
+    assert [u["username"] for u in client.get("/api/users").json()] == ["admin"]
+    assert not list((tmp_path / "data" / "files").iterdir())
+    with sqlite3.connect(tmp_path / "data" / "paperolle.db") as db:
+        for table in ("identities", "images", "files", "engines"):
+            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+
+
+def test_legal_page_only_on_open_instances(client, app_factory, tmp_path):
+    assert client.get("/api/state").json()["legal"] is None
+    c = TestClient(app_factory(allow_guests=True, legal_name="Exemple"), headers=HEADERS)
+    assert c.get("/api/state").json()["legal"]["name"] == "Exemple"
+
+
 def test_last_admin_is_kept(client):
     me = client.get("/api/state").json()["user"]["id"]
     assert client.delete(f"/api/users/{me}").status_code == 400

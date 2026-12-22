@@ -38,6 +38,11 @@ class Settings:
     ai_allow_private: bool = field(default_factory=lambda: _bool("AI_ALLOW_PRIVATE", False))
     # Espace personnel de chaque compte autorisé par un administrateur
     storage_quota_mb: int = field(default_factory=lambda: _int("STORAGE_QUOTA_MB", 500))
+    # Instance ouverte à tous : page « Confidentialité et mentions légales »
+    legal_name: str = field(default_factory=lambda: os.environ.get("LEGAL_NAME", "").strip())
+    legal_contact: str = field(default_factory=lambda: os.environ.get("LEGAL_CONTACT", "").strip())
+    legal_host: str = field(default_factory=lambda: os.environ.get("LEGAL_HOST", "").strip())
+    log_days: int = field(default_factory=lambda: _int("LOG_DAYS", 0))
     source_url: str = field(default_factory=lambda: os.environ.get("SOURCE_URL", ""))
 
     @property

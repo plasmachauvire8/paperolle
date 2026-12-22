@@ -7,13 +7,14 @@ import { compressView, convertView, mergeView, splitView } from "./tools.js";
 import { editorView, forget, hasEdits, hasUnsaved } from "./editor.js";
 import { filesView } from "./files.js";
 import { isPdf } from "./pdf.js";
+import { privacyView } from "./privacy.js";
 
 const root = document.getElementById("app");
 export const TOOLS = {
   convert: ["Convertir", convertView], merge: ["Assembler", mergeView], split: ["Découper", splitView],
   compress: ["Compresser", compressView], edit: ["Modifier", editorView],
 };
-const PAGES = { home: ["Accueil", homeView], ...TOOLS, admin: ["Administration", adminView], files: ["Mes fichiers", filesView], identities: ["Identités", identitiesView], account: ["Compte", accountView] };
+const PAGES = { home: ["Accueil", homeView], ...TOOLS, admin: ["Administration", adminView], files: ["Mes fichiers", filesView], identities: ["Identités", identitiesView], account: ["Compte", accountView], privacy: ["Confidentialité et mentions légales", privacyView] };
 
 // files : fichiers ouverts, un par onglet ; active : onglet affiché ; skipped : décochés dans les listes.
 export const state = { server: null, files: [], active: null, skipped: new Set(), results: [] };
@@ -84,12 +85,13 @@ export function render() {
   cleanup?.();
   cleanup = null;
   const wanted = currentPage();
-  const { user, guests, registration } = state.server;
-  if (!user && (!guests || expired || Object.hasOwn(SIGN, wanted))) return root.replaceChildren(loginView());
+  const { user, guests, registration, legal } = state.server;
+  const reading = wanted === "privacy" && legal && !expired;
+  if (!user && !reading && (!guests || expired || Object.hasOwn(SIGN, wanted))) return root.replaceChildren(loginView());
   if (user?.must_change) return root.replaceChildren(firstPasswordView());
   // Sans compte : les outils seulement.
-  const allowed = user ? { admin: user.admin, files: user.can_store || user.has_files }
-    : { admin: false, files: false, identities: false, account: false };
+  const allowed = user ? { privacy: legal, admin: user.admin, files: user.can_store || user.has_files }
+    : { privacy: legal, admin: false, files: false, identities: false, account: false };
   const current = Object.hasOwn(PAGES, wanted) && (allowed[wanted] ?? true) ? wanted : "home";
   const link = ([key, [label]]) => h("a", { href: `#${key}`, "aria-current": key === current ? "page" : undefined }, label);
   const main = h("main");
@@ -102,13 +104,14 @@ export function render() {
         : ["login", registration && "register"].filter(Boolean).map((k) => link([k, [SIGN[k]]])))),
     tabs, main,
     h("footer", `${state.server.app} ${state.server.version} · ${allowed.files ? "seuls les fichiers de « Mes fichiers » sont conservés" : "aucun document conservé"} sur le serveur`,
+      legal && [" · ", h("a", { href: "#privacy" }, PAGES.privacy[0])],
       state.server.source && [" · ", h("a", { href: state.server.source, rel: "noreferrer" }, "code source")]));
   drawTabs();
   cleanup = PAGES[current][1](main) || null;
 }
 
 function loginView() {
-  const { setup, registration, guests, app } = state.server;
+  const { setup, registration, guests, legal, app } = state.server;
   const mode = setup ? "setup" : registration && currentPage() === "register" ? "register" : "login";
   const text = { setup: "Créer l'administrateur", ...SIGN }[mode];
   // Page quittée après une session expirée : le travail du compte ne reste pas ouvert pour le suivant.
@@ -144,7 +147,8 @@ function loginView() {
     button,
     h("p.links",
       !setup && registration && (mode === "login" ? h("a", { href: "#register" }, "Créer un compte") : h("a", { href: "#login" }, "J'ai déjà un compte")),
-      guests && h("a", { href: "#home", onclick: asGuest }, "Continuer sans compte"))));
+      guests && h("a", { href: "#home", onclick: asGuest }, "Continuer sans compte"),
+      legal && !expired && h("a", { href: "#privacy" }, "Confidentialité"))));
 }
 
 /** Compte créé ou réinitialisé par un administrateur : le mot de passe provisoire doit être remplacé. */

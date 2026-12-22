@@ -67,6 +67,10 @@ class PasswordChange(BaseModel):
     password: str = Field(min_length=12, max_length=256)
 
 
+class AccountRemoval(BaseModel):
+    password: str = Field(max_length=256)
+
+
 class IdentityField(BaseModel):
     label: str = Field(max_length=60)
     value: str = Field(max_length=1000)
@@ -282,6 +286,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"app": settings.app_name, "version": __version__, "source": settings.source_url,
                 "setup": not store.has_users(), "registration": settings.allow_registration,
                 "guests": settings.allow_guests,
+                # Page de confidentialité : seulement si des inconnus peuvent utiliser le serveur.
+                "legal": {"name": settings.legal_name, "contact": settings.legal_contact, "host": settings.legal_host,
+                          "log_days": settings.log_days, "session_days": settings.session_days,
+                          "guests": settings.allow_guests, "registration": settings.allow_registration}
+                if settings.allow_guests or settings.allow_registration else None,
                 "max_upload_mb": settings.max_upload_mb if user else guest_upload_mb, "max_files": settings.max_files,
                 "user": user and {"id": user["id"], "username": user["username"], "admin": bool(user["is_admin"]),
                                   "must_change": bool(user["must_change"]),
@@ -324,6 +333,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, "Choisissez un mot de passe différent.")
         store.update_user(user["id"], password=body.password)  # ferme aussi les autres sessions
         return start_session(response, user["id"])
+
+    @app.post("/api/account/delete")
+    def delete_account(body: AccountRemoval, request: Request, response: Response, user=Depends(logged_in)):
+        """Suppression par son propriétaire : identités, images, moteur IA, fichiers et sessions partent avec le compte."""
+        check_login(request, user["username"], body.password)
+        store.delete_user(user["id"])
+        response.delete_cookie(cookie, path="/", secure=settings.cookie_secure, httponly=True, samesite="strict")
+        return {"ok": True}
 
     # --- Administration ---
     @app.get("/api/users")

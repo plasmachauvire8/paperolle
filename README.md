@@ -48,7 +48,8 @@ Renseigner `FORWARDED_ALLOW_IPS` avec l'adresse du proxy vue par le conteneur. S
 partagent la même limite d'essais de connexion.
 
 Tous les réglages sont décrits dans [.env.example](.env.example). Pour une instance ouverte à tous :
-`ALLOW_REGISTRATION=true` (page d'inscription) et `ALLOW_GUESTS=true` (outils PDF sans compte), avec des limites (`MAX_UPLOAD_MB`, `JOBS_PER_HOUR`…) adaptées à la machine.
+`ALLOW_REGISTRATION=true` (page d'inscription) et `ALLOW_GUESTS=true` (outils PDF sans compte), les mentions légales (`LEGAL_NAME`, `LEGAL_CONTACT`,
+`LEGAL_HOST`, `LOG_DAYS`) et des limites (`MAX_UPLOAD_MB`, `JOBS_PER_HOUR`…) adaptées à la machine.
 
 ### Sauvegarde
 
@@ -82,6 +83,8 @@ OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du ré
 - Mots de passe hachés avec Argon2, essais de connexion limités, inscriptions et accès sans compte fermés par défaut.
 - Le mode vision envoie au moteur choisi l'image et le texte des pages analysées, ainsi que les libellés de l'identité,
   jamais leurs valeurs. Le jeton est chiffré en base et ne ressort pas de l'API.
+- Chacun peut supprimer son compte et tout son contenu dans « Compte ». Les sauvegardes du serveur ne sont pas
+  concernées : à la personne qui administre de les renouveler.
 - Une signature insérée est une image, pas une signature électronique certifiée.
 
 Pour signaler une faille : onglet « Security » du dépôt GitHub, pas de ticket public.

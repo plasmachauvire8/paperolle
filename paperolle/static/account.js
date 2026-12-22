@@ -138,5 +138,21 @@ export function accountView(main) {
       old.value = fresh.value = "";
       toast("Mot de passe changé, autres sessions fermées");
     }),
-    enginePanel());
+    enginePanel(),
+    removalPanel());
+}
+
+/** Suppression du compte par son propriétaire, confirmée par le mot de passe. */
+function removalPanel() {
+  const password = h("input", { type: "password", autocomplete: "current-password" });
+  return h("section", h("h2", "Supprimer le compte"),
+    h("p.muted", "Efface définitivement le compte, ses identités, signatures, réglages et fichiers conservés."),
+    h("div.columns", field("Mot de passe", password)),
+    actionButton("Supprimer mon compte", async () => {
+      if (!password.value) throw new Error("Saisissez votre mot de passe.");
+      if (!confirm("Supprimer définitivement votre compte et tout son contenu ?")) return;
+      await api("POST", "account/delete", { password: password.value });
+      history.replaceState(null, "", "#home");
+      location.reload();
+    }, "danger"));
 }
