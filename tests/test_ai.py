@@ -161,7 +161,7 @@ def test_answers_are_checked():
     ({"prompt_tokens": "x", "completion_tokens": None}, None), ("rien", None),
 ])
 def test_usage(usage, expected):
-    assert ai.read_usage({"usage": usage}) == expected
+    assert ai.read_usage({"usage": usage}) == (expected and expected | {"billed": None})
 
 
 def test_usage_is_reported_even_on_failure(local, engine):
@@ -169,7 +169,7 @@ def test_usage_is_reported_even_on_failure(local, engine):
         {"finish_reason": "length", "message": {"content": "{"}}]})
     configure(local, engine)
     r = local.post("/api/ai/page", json=PAGE)
-    assert r.status_code == 422 and r.json()["usage"] == {"input": 900, "output": 100}
+    assert r.status_code == 422 and r.json()["usage"] == {"input": 900, "output": 100, "cost": None}
 
 
 def test_place_and_split_date():
@@ -177,3 +177,51 @@ def test_place_and_split_date():
     zones = [ZONE | {"kind": "place"}, ZONE | {"kind": "date", "part": "year_end"}]
     found = ai.parse_zones(json.dumps({"zones": zones}), page)
     assert [(z["kind"], z["field"], z["part"]) for z in found] == [("place", -1, "all"), ("date", -1, "year_end")]
+
+
+PRICES = {"anthropic/claude-x-5.6": (4, 20), "anthropic/claude-x-5.6:batch": (2, 10), "mistralai/pixtral-2502": (2, 6),
+          "google/gemini-9": (1, 5), "openai/gpt-9": (3, 9), "openai/gpt-9-mini": (1, 2)}
+
+
+@pytest.mark.parametrize("provider,model,expected", [
+    ("anthropic", "claude-x-5-6", (4, 20)), ("anthropic", "claude-x-5-6-20261101", (4, 20)),
+    ("gemini", "models/gemini-9", (1, 5)), ("openai", "gpt-9-2026-08-07", (3, 9)), ("openai", "gpt-9-mini", (1, 2)),
+    ("mistral", "pixtral-2502", (2, 6)), ("openai", "claude-x-5-6", None), ("openai", "gpt-9-nano", None),
+    ("openrouter", "anthropic/claude-x-5.6:batch", (2, 10)),
+])
+def test_price_lookup(provider, model, expected):
+    assert ai.match_price(PRICES, provider, model) == expected
+
+
+def test_price_list_is_checked():
+    data = {"data": [{"id": "a/b", "pricing": {"prompt": "0.000004", "completion": "0.00002"}},
+                     {"id": "a/auto", "pricing": {"prompt": "-1", "completion": "-1"}}, {"id": "a/c"}, None]}
+    assert ai.read_prices(data) == {"a/b": (4, 20)} and ai.read_prices({}) == {}
+
+
+def test_cost(local, engine):
+    reply = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"zones": []})}}]}
+    engine.reply = lambda path, body: (200, reply | {"usage": {"prompt_tokens": 2000, "completion_tokens": 500}})
+    cost = lambda: local.post("/api/ai/page", json=PAGE).json()["usage"]["cost"]
+    configure(local, engine)
+    assert cost() is None
+    configure(local, engine, price_in=4, price_out=20)
+    assert cost() == pytest.approx(0.018)
+    configure(local, engine, price_in=0, price_out=0)
+    assert cost() == 0
+    # Montant facturé annoncé par le moteur : prioritaire.
+    engine.reply = lambda path, body: (200, reply | {"usage": {"prompt_tokens": 2000, "completion_tokens": 500, "cost": 0.5}})
+    assert cost() == 0.5
+    assert configure(local, engine, price_in=-1).status_code == 422
+
+
+def test_missing_price_is_completed_once(client, monkeypatch):
+    async def found(provider, model):
+        return (4.0, 20.0)
+    monkeypatch.setattr(ai, "find_price", found)
+    assert client.post("/api/ai/price").json() == {"price_in": None, "price_out": None}
+    body = {"provider": "mistral", "model": "m", "token": "t"}
+    client.put("/api/ai", json=body)
+    assert client.post("/api/ai/price").json() == {"price_in": 4, "price_out": 20}
+    client.put("/api/ai", json=body | {"price_in": 1, "price_out": 2})
+    assert client.post("/api/ai/price").json() == {"price_in": 1, "price_out": 2}

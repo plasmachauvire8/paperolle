@@ -31,6 +31,12 @@ export function size(bytes) {
   return `${(bytes / 1048576).toFixed(1).replace(".", ",")} Mo`;
 }
 
+/** Montant en dollars, avec assez de décimales pour une analyse à moins d'un centime. */
+export function dollars(value) {
+  if (value > 0 && value < 0.0001) return "moins de 0,0001 $";
+  return `${value.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: value < 1 ? 4 : 2 })} $`;
+}
+
 export const session = { onExpired: () => {} };
 
 async function failure(response) {

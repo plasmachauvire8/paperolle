@@ -84,6 +84,9 @@ class Engine(BaseModel):
     url: str = Field("", max_length=300)
     model: str = Field("", max_length=200)
     token: str = Field("", max_length=1000, pattern=r"^[\x21-\x7e]*$")
+    # Dollars par million de tokens
+    price_in: float | None = Field(None, ge=0, le=100000, allow_inf_nan=False)
+    price_out: float | None = Field(None, ge=0, le=100000, allow_inf_nan=False)
 
 
 class PageImage(BaseModel):
@@ -423,7 +426,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, "Moteur IA inconnu.")
         engine = {"provider": body.provider, "format": (preset or {}).get("format", body.format),
                   "url": preset["url"] if preset else ai.check_url(body.url),
-                  "model": body.model.strip(), "token": body.token}
+                  "model": body.model.strip(), "token": body.token,
+                  "price_in": body.price_in, "price_out": body.price_out}
         if not engine["token"]:
             # Jeton gardé seulement pour la même adresse : il ne part jamais vers un autre serveur.
             saved = store.get_engine(user["id"])
@@ -457,6 +461,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def remove_engine(user=Depends(current_user)):
         store.save_engine(user["id"], None)
         return {"ok": True}
+
+    @app.post("/api/ai/price")
+    async def price(user=Depends(current_user)):
+        """Complète le tarif du moteur enregistré, s'il manque et s'il est public."""
+        engine = await run_in_threadpool(store.get_engine, user["id"])
+        if engine and None in (engine.get("price_in"), engine.get("price_out")):
+            found = await ai.find_price(engine["provider"], engine["model"])
+            if found:
+                engine["price_in"], engine["price_out"] = found
+                await run_in_threadpool(store.save_engine, user["id"], engine)
+        known = (engine or {}).get("price_in"), (engine or {}).get("price_out")
+        return {"price_in": known[0], "price_out": known[1]}
 
     @app.post("/api/ai/models")
     async def models(body: Engine, user=Depends(current_user)):

@@ -8,6 +8,7 @@ import ipaddress
 import json
 import re
 import socket
+import time
 
 import httpx
 
@@ -22,6 +23,9 @@ PRESETS = [
 KINDS = ["text", "check", "date", "place", "signature"]
 PARTS = ["all", "postcode", "city", "first_name", "last_name", "day", "month", "year", "year_end"]
 MAX_REPLY = 4 * 1024 * 1024
+# Liste publique des tarifs, lue sans jeton et sans rien transmettre. Nom du fournisseur dans cette liste :
+PRICE_LIST = "https://openrouter.ai/api/v1"
+VENDORS = {"anthropic": "anthropic", "openai": "openai", "mistral": "mistralai", "gemini": "google"}
 
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["zones"],
@@ -145,6 +149,69 @@ async def list_models(engine: dict, allow_private: bool) -> list[str]:
     return sorted(str(m["id"]) for m in models if isinstance(m, dict) and m.get("id")) if isinstance(models, list) else []
 
 
+_prices: tuple[float, dict] = (0, {})  # (valable jusqu'à, tarifs)
+
+
+async def find_price(provider: str, model: str) -> tuple[float, float] | None:
+    """Tarif public du modèle, en dollars par million de tokens (envoyés, reçus)."""
+    global _prices
+    if provider not in VENDORS and provider != "openrouter":
+        return None
+    if time.monotonic() >= _prices[0]:
+        try:
+            status, data = await _call({"url": PRICE_LIST, "format": "openai", "token": ""}, "GET", "/models", None, False)
+        except AiError:
+            status, data = 0, {}
+        found = read_prices(data) if status == 200 else {}
+        _prices = (time.monotonic() + (86400 if found else 600), found)
+    return match_price(_prices[1], provider, model)
+
+
+def read_prices(data: dict) -> dict:
+    prices = {}
+    for entry in data.get("data") if isinstance(data.get("data"), list) else []:
+        try:
+            pair = tuple(round(float(entry["pricing"][k]) * 1_000_000, 6) for k in ("prompt", "completion"))
+            if all(0 <= p < 100_000 for p in pair):  # -1 : tarif variable
+                prices[str(entry["id"]).lower()] = pair
+        except (KeyError, TypeError, ValueError):
+            continue
+    return prices
+
+
+def match_price(prices: dict, provider: str, model: str) -> tuple[float, float] | None:
+    model = model.lower()
+    if provider == "openrouter":
+        return prices.get(model)
+
+    def plain(name: str) -> str:
+        return name.split("/")[-1].replace(".", "-")
+
+    def undated(name: str) -> str:
+        return re.sub(r"-(latest|\d{4}-\d{2}-\d{2}|\d{8})$", "", name)
+    # Les variantes (« :batch », « :free ») ont un autre tarif.
+    names = {plain(k): v for k, v in prices.items() if k.startswith(VENDORS[provider] + "/") and ":" not in k}
+    wanted = plain(model)
+    if wanted in names:
+        return names[wanted]
+    # Une date en plus d'un côté ou de l'autre ne change pas de modèle, si le résultat est sans ambiguïté.
+    close = {v for k, v in names.items() if undated(k) == undated(wanted)}
+    return close.pop() if len(close) == 1 else None
+
+
+def add_cost(usage: dict | None, engine: dict) -> dict | None:
+    """Coût en dollars : montant donné par le moteur, sinon calculé avec le tarif enregistré."""
+    if not usage:
+        return usage
+    billed = usage.pop("billed", None)
+    prices = engine.get("price_in"), engine.get("price_out")
+    if billed is not None:
+        return usage | {"cost": billed}
+    if None in prices:
+        return usage | {"cost": None}
+    return usage | {"cost": (usage["input"] * prices[0] + usage["output"] * prices[1]) / 1_000_000}
+
+
 async def find_zones(engine: dict, page: dict, allow_private: bool) -> tuple[list[dict], dict | None]:
     """Zones trouvées et tokens consommés."""
     fields = "\n".join(f"{i} : {label}" for i, label in enumerate(page["labels"])) or "(aucune)"
@@ -179,7 +246,7 @@ async def find_zones(engine: dict, page: dict, allow_private: bool) -> tuple[lis
         status, data = await _call(engine, "POST", path, body, allow_private)
     if status != 200:
         raise _refusal(status, data)
-    usage = read_usage(data)
+    usage = add_cost(read_usage(data), engine)
     try:
         return parse_zones(_answer(engine["format"], data), page), usage
     except AiError as e:
@@ -199,7 +266,11 @@ def read_usage(data: dict) -> dict | None:
     sent = count("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "prompt_tokens")
     # Certains moteurs ne comptent la réflexion que dans le total.
     received = max(count("output_tokens", "completion_tokens"), count("total_tokens") - sent)
-    return {"input": sent, "output": received} if sent or received else None
+    if not (sent or received):
+        return None
+    cost = usage.get("cost")  # OpenRouter indique le montant facturé
+    valid = type(cost) in (int, float) and 0 <= cost < 1000
+    return {"input": sent, "output": received, "billed": float(cost) if valid else None}
 
 
 def _answer(kind: str, data: dict) -> str:

@@ -3,7 +3,7 @@
 // Les éléments sont placés en points dans la page NON tournée (origine en haut à gauche).
 // La feuille entière est tournée en CSS : contenu et éléments suivent ensemble, et le serveur
 // n'a qu'à poser les éléments puis régler la rotation de la page.
-import { actionButton, api, download, field, fill, h, runTool, toast } from "./ui.js";
+import { actionButton, api, dollars, download, field, fill, h, runTool, toast } from "./ui.js";
 import { drawPage, isPdf, lazy, openPdf } from "./pdf.js";
 import { closeFiles, drawTabs, state } from "./app.js";
 import { canStore, keep } from "./files.js";
@@ -47,7 +47,7 @@ async function load(file) {
       const [x0, y0, x1, y1] = page.view;
       pages.push({ index: i, own: page.rotate, rotate: 0, w: x1 - x0, h: y1 - y0, items: [] });
     }
-    documents.set(file, { file, pdf, pages, history: [], dirty: false, usage: { input: 0, output: 0, last: null } });
+    documents.set(file, { file, pdf, pages, history: [], dirty: false, usage: { input: 0, output: 0, cost: 0, unpriced: 0, last: null } });
   }
   return documents.get(file);
 }
@@ -373,16 +373,18 @@ function mount(main, doc, signal) {
     const queue = (onlyVisible ? [visiblePage()] : [...doc.pages]).map((p) => ({ ...p }));
     if (queue.length > 10 && !confirm(`Envoyer ${queue.length} pages au moteur IA ?`)) return;
     const errors = [];
-    const cost = { pages: 0, input: 0, output: 0, unknown: 0 };
+    const cost = { pages: 0, input: 0, output: 0, cost: 0, unpriced: 0, unknown: 0 };
     const count = (usage) => {
       cost.pages++;
       if (!usage) { cost.unknown++; return; }
-      for (const key of ["input", "output"]) { cost[key] += usage[key]; doc.usage[key] += usage[key]; }
+      const one = { input: usage.input, output: usage.output, cost: usage.cost ?? 0, unpriced: usage.cost == null ? 1 : 0 };
+      for (const key of Object.keys(one)) { cost[key] += one[key]; doc.usage[key] += one[key]; }
     };
     const total = queue.length;
     let [done, placed, left, saved] = [0, 0, 0, false];
     const progress = () => say(`Analyse ${done}/${total}…`);
     progress();
+    await api("POST", "ai/price").catch(() => {}); // tarif manquant : complété si possible, sans bloquer
     const work = async () => {
       while (queue.length && !signal.aborted) {
         const asked = queue.shift();
@@ -427,14 +429,16 @@ function mount(main, doc, signal) {
   const cost = h("p.muted.small", { hidden: true });
   function drawCost() {
     const { last, input, output } = doc.usage;
+    const money = (sum) => (sum.unpriced ? "" : `${dollars(sum.cost)}, `);
     cost.hidden = !last;
     if (!last) return;
     const n = (value) => value.toLocaleString("fr-FR");
     const total = last.input + last.output;
     if (!total) { cost.textContent = "Coût : le moteur n'indique pas les tokens consommés."; return; }
-    cost.textContent = `Dernière analyse (${last.pages} page${last.pages > 1 ? "s" : ""}) : ${n(total)} tokens, ${n(last.input)} envoyés et ${n(last.output)} reçus.`
+    cost.replaceChildren(...[`Dernière analyse (${last.pages} page${last.pages > 1 ? "s" : ""}) : `, h("strong", money(last)), `${n(total)} tokens (${n(last.input)} envoyés, ${n(last.output)} reçus).`
       + (last.unknown ? ` ${last.unknown} page(s) sans décompte.` : "")
-      + (input + output > total ? ` Total pour ce fichier : ${n(input + output)}.` : "");
+      + (input + output > total ? ` Total pour ce fichier : ${money(doc.usage)}${n(input + output)} tokens.` : ""),
+      last.unpriced > 0 && [" ", h("a", { href: "#account" }, "Saisir le tarif"), " pour voir le coût."]].flat().filter(Boolean));
   }
 
   const remaining = h("div.remaining", { hidden: true });

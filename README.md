@@ -59,8 +59,9 @@ les identités, signatures et fichiers sont illisibles : la sauvegarder, de pré
 
 Dans « Modifier », un moteur d'IA repère les zones à remplir : celles que l'identité choisie connaît sont remplies, les
 autres sont surlignées et se remplissent d'un clic (`Tab` passe à la suivante). Une signature n'est jamais posée sans clic.
-« Fait à … » reçoit la ville de l'identité et « le … » la date du jour. Le nombre de tokens consommés s'affiche après
-chaque analyse, s'il est donné par le moteur.
+« Fait à … » reçoit la ville de l'identité et « le … » la date du jour. Le nombre de tokens et le coût en dollars
+s'affichent après chaque analyse. Le coût est celui donné par le moteur (OpenRouter), sinon une estimation d'après le
+tarif du modèle : saisi dans « Compte » ou, à défaut, lu dans la liste publique d'OpenRouter, sans rien lui transmettre.
 
 Rien n'est actif par défaut. Chaque compte choisit son moteur dans « Compte » (Claude, OpenAI, Mistral, Gemini,
 OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du réseau local comme Ollama :
