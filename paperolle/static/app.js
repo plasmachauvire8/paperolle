@@ -170,7 +170,6 @@ function firstPasswordView() {
 
 export async function start() {
   state.server = await api("GET", "state");
-  document.title = state.server.app;
   const { user } = state.server;
   // Session expirée puis autre compte dans la même page : ses prédécesseurs ne lui laissent rien.
   if (user && owner !== null && owner !== user.id) {

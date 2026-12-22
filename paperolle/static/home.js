@@ -11,11 +11,14 @@ const ACTIONS = {
   edit: ["Modifier", "Texte, signature, images, rotation des pages"],
 };
 
+// Présentation écrite par le serveur dans la page d'une instance publique (seo.py) ; absente ailleurs.
+const about = document.getElementById("about");
+
 export function homeView(main) {
   const { files } = state;
   const total = files.reduce((sum, file) => sum + file.size, 0);
   fill(main,
-    h("h1", files.length ? "Que faire de ces fichiers ?" : "Que voulez-vous faire ?"),
+    h("h1", files.length ? "Que faire de ces fichiers ?" : about && !state.server.user ? "Outils PDF gratuits, sans compte" : "Que voulez-vous faire ?"),
     dropZone("puis choisissez une action, ou commencez par l'action"),
     files.length > 0 && h("p.muted", `${files.length} fichier${files.length > 1 ? "s" : ""} (${size(total)}) : ${files.map((f) => f.name).join(", ")} `,
       h("button.link", { onclick: () => closeFiles(files) }, "Tout fermer")),
@@ -23,5 +26,6 @@ export function homeView(main) {
       h("a.tile", { href: `#${key}` }, h("strong", title), h("span", text)))),
     !state.server.user ? h("p.muted", "Sans compte, vos fichiers sont supprimés du serveur dès le résultat envoyé. ",
       state.server.registration && [h("a", { href: "#register" }, "Créez un compte"), " pour garder vos identités et signatures."])
-      : h("p", h("a", { href: "#identities" }, "Mes identités et signatures"), h("span.muted", " : à insérer d'un clic dans « Modifier ».")));
+      : h("p", h("a", { href: "#identities" }, "Mes identités et signatures"), h("span.muted", " : à insérer d'un clic dans « Modifier ».")),
+    !state.server.user && !files.length && about);
 }

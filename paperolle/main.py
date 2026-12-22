@@ -19,12 +19,12 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import __version__, ai
+from . import __version__, ai, seo
 from .config import Settings
 from .runner import JobError, Runner
 from .store import Store, StoreError
@@ -127,8 +127,8 @@ class RateLimit:
 class Guard:
     """En-têtes de sécurité, protection CSRF et taille maximale des envois."""
 
-    def __init__(self, app, upload: int, secure: bool):
-        self.app, self.upload, self.secure = app, upload, secure
+    def __init__(self, app, upload: int, secure: bool, indexed: frozenset = frozenset()):
+        self.app, self.upload, self.secure, self.indexed = app, upload, secure, indexed
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -139,9 +139,11 @@ class Guard:
             if message["type"] == "http.response.start":
                 extra = {
                     "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex",
+                    "Referrer-Policy": "no-referrer",
                     "Cache-Control": "no-store" if path.startswith("/api/") else "no-cache",
                 }
+                if path not in self.indexed:
+                    extra["X-Robots-Tag"] = "noindex"
                 if self.secure:
                     extra["Strict-Transport-Security"] = "max-age=31536000"
                 message["headers"] = [*message.get("headers", []),
@@ -214,7 +216,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title=settings.app_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
-    app.add_middleware(Guard, upload=settings.max_upload, secure=settings.cookie_secure)
+    app.add_middleware(Guard, upload=settings.max_upload, secure=settings.cookie_secure,
+                       indexed=frozenset(seo.INDEXED if seo.public(settings) else ()))
 
     @app.exception_handler(HTTPException)
     async def http_error(_, e: HTTPException):
@@ -598,9 +601,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health():
         return {"ok": True}
 
-    @app.get("/")
+    index_html, text_pages = seo.index_page(settings), seo.text_pages(settings)
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/index.html", methods=["GET", "HEAD"])
     def index():
-        return FileResponse(STATIC / "index.html")
+        return HTMLResponse(index_html)
+
+    @app.api_route("/robots.txt", methods=["GET", "HEAD"])
+    @app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
+    @app.api_route("/llms.txt", methods=["GET", "HEAD"])
+    def text_page(request: Request):
+        if request.url.path not in text_pages:
+            raise HTTPException(404, "Page introuvable.")
+        media, content = text_pages[request.url.path]
+        return Response(content, media_type=media)
 
     app.mount("/fonts", StaticFiles(directory=Path(__file__).parent / "fonts"))
     app.mount("/", StaticFiles(directory=STATIC))

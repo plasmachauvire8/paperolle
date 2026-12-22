@@ -43,6 +43,8 @@ class Settings:
     legal_contact: str = field(default_factory=lambda: os.environ.get("LEGAL_CONTACT", "").strip())
     legal_host: str = field(default_factory=lambda: os.environ.get("LEGAL_HOST", "").strip())
     log_days: int = field(default_factory=lambda: _int("LOG_DAYS", 0))
+    # Adresse publique : avec ALLOW_GUESTS, ouvre la page d'accueil aux moteurs de recherche (voir seo.py).
+    public_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_URL", "").strip())
     source_url: str = field(default_factory=lambda: os.environ.get("SOURCE_URL", ""))
 
     @property
