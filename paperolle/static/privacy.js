@@ -6,7 +6,7 @@ const list = (...items) => h("ul", items.filter(Boolean).map((item) => h("li", i
 
 export function privacyView(main) {
   const { user, legal } = state.server;
-  const { name, contact, host, log_days: logs, session_days: days, registration } = legal;
+  const { name, contact, host, log_days: logs, backup_days: backups, session_days: days, registration } = legal;
   fill(main, h("h1", "Confidentialité et mentions légales"),
     (name || contact || host) && [h("h2", "Mentions légales"), list(
       name && `Éditeur et responsable des données : ${name}`,
@@ -35,7 +35,7 @@ export function privacyView(main) {
     h("h2", "Vos droits"),
     h("p", "Vous pouvez consulter, corriger et supprimer vos données vous-même. ",
       user ? [h("a", { href: "#account" }, "La suppression du compte"), " efface"] : "La suppression du compte, dans « Compte », efface",
-      " aussitôt tout son contenu. Des copies peuvent subsister dans les sauvegardes du serveur jusqu'à leur remplacement."),
+      ` aussitôt tout son contenu. Des copies peuvent subsister dans les sauvegardes du serveur${backups ? `, ${backups} jours au plus` : " jusqu'à leur remplacement"}.`),
     h("p", `Ces traitements reposent sur l'exécution du service que vous demandez et, pour les journaux, sur l'intérêt légitime à protéger le site. ${contact ? "Pour toute autre demande (accès, limitation, opposition, portabilité), écrivez au contact ci-dessus. " : ""}Vous pouvez aussi adresser une réclamation à la CNIL (cnil.fr).`),
     !user && registration && h("p", h("a", { href: "#register" }, "Créer un compte")));
 }

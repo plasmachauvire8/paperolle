@@ -49,7 +49,7 @@ partagent la même limite d'essais de connexion.
 
 Tous les réglages sont décrits dans [.env.example](.env.example). Pour une instance ouverte à tous :
 `ALLOW_REGISTRATION=true` (page d'inscription) et `ALLOW_GUESTS=true` (outils PDF sans compte), les mentions légales (`LEGAL_NAME`, `LEGAL_CONTACT`,
-`LEGAL_HOST`, `LOG_DAYS`), l'adresse publique pour le référencement (`PUBLIC_URL`)
+`LEGAL_HOST`, `LOG_DAYS`, `BACKUP_DAYS`), l'adresse publique pour le référencement (`PUBLIC_URL`)
 et des limites (`MAX_UPLOAD_MB`, `JOBS_PER_HOUR`…) adaptées à la machine.
 
 ### Sauvegarde

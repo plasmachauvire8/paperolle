@@ -291,7 +291,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "guests": settings.allow_guests,
                 # Page de confidentialité : seulement si des inconnus peuvent utiliser le serveur.
                 "legal": {"name": settings.legal_name, "contact": settings.legal_contact, "host": settings.legal_host,
-                          "log_days": settings.log_days, "session_days": settings.session_days,
+                          "log_days": settings.log_days, "backup_days": settings.backup_days,
+                          "session_days": settings.session_days,
                           "guests": settings.allow_guests, "registration": settings.allow_registration}
                 if settings.allow_guests or settings.allow_registration else None,
                 "max_upload_mb": settings.max_upload_mb if user else guest_upload_mb, "max_files": settings.max_files,
