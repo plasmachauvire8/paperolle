@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS images (
   name BLOB NOT NULL,
   data BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS engines (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  data BLOB NOT NULL
+);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS identities_user ON identities(user_id);
 CREATE INDEX IF NOT EXISTS images_identity ON images(identity_id);
@@ -196,6 +200,19 @@ class Store:
     def close_sessions(self, user_id: int) -> None:
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    # --- Moteur IA ---------------------------------------------------------
+    def get_engine(self, user_id: int) -> dict | None:
+        with self._db() as db:
+            row = db.execute("SELECT data FROM engines WHERE user_id=?", (user_id,)).fetchone()
+        return self._unseal(row["data"]) if row else None
+
+    def save_engine(self, user_id: int, engine: dict | None) -> None:
+        with self._db() as db:
+            if engine is None:
+                db.execute("DELETE FROM engines WHERE user_id=?", (user_id,))
+            else:
+                db.execute("INSERT OR REPLACE INTO engines VALUES (?,?)", (user_id, self._seal(engine)))
 
     # --- Identités ---------------------------------------------------------
     def _seal(self, value) -> bytes:

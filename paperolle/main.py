@@ -12,6 +12,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote, unquote
 
 import httpx
@@ -23,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import __version__
+from . import __version__, ai
 from .config import Settings
 from .runner import JobError, Runner
 from .store import Store, StoreError
@@ -74,6 +75,24 @@ class Identity(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     kind: str = Field(pattern="^(person|company)$")
     fields: list[IdentityField] = Field(max_length=40)
+
+
+class Engine(BaseModel):
+    provider: str = Field(max_length=20)
+    format: str = Field("openai", pattern="^(openai|anthropic)$")
+    url: str = Field("", max_length=300)
+    model: str = Field("", max_length=200)
+    token: str = Field("", max_length=1000, pattern=r"^[\x21-\x7e]*$")
+
+
+class PageImage(BaseModel):
+    image: str = Field(max_length=10 * 1024 * 1024, pattern="^[A-Za-z0-9+/]+=*$")  # JPEG en base64
+    width: int = Field(gt=0, le=4000)
+    height: int = Field(gt=0, le=4000)
+    texts: str = Field("", max_length=100000)
+    labels: list[Annotated[str, Field(max_length=60)]] = Field(max_length=40)
+    kind: str = Field(pattern="^(person|company)$")
+    hint: str = Field("", max_length=500)
 
 
 # --- Protections -----------------------------------------------------------
@@ -129,6 +148,8 @@ class Guard:
             return await refuse(403, "Requête refusée.")
         big = path.startswith("/api/tools/") or path.endswith("/images")
         limit = self.upload + 5 * 1024 * 1024 if big else 256 * 1024
+        if path == "/api/ai/page":
+            limit = 12 * 1024 * 1024
         length = headers.get(b"content-length", b"0")
         if length.isdigit() and int(length) > limit:
             return await refuse(413, "Envoi trop volumineux.")
@@ -162,6 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cookie = "__Host-session" if settings.cookie_secure else "session"
     by_ip, by_account = RateLimit(30, 900), RateLimit(8, 900)
     registrations, jobs = RateLimit(5, 3600), RateLimit(settings.jobs_per_hour, 3600)
+    ai_calls = RateLimit(settings.jobs_per_hour, 3600)
     setup_code = "" if store.has_users() else secrets.token_hex(6)
     if setup_code:
         print(f"\n  Première installation : code = {setup_code}\n", file=sys.stderr, flush=True)
@@ -188,6 +210,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(StoreError)
     async def store_error(_, e: StoreError):
         return JSONResponse({"error": str(e)}, 400)
+
+    @app.exception_handler(ai.AiError)
+    async def ai_error(_, e: ai.AiError):
+        return JSONResponse({"error": str(e)}, 422)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_, e: RequestValidationError):
@@ -349,6 +375,62 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def remove_image(image_id: int, user=Depends(current_user)):
         store.delete_image(user["id"], image_id)
         return {"ok": True}
+
+    # --- Mode vision ---
+    def engine_from(body: Engine, user: dict) -> dict:
+        preset = next((p for p in ai.PRESETS if p["id"] == body.provider), None)
+        if not preset and body.provider != "custom":
+            raise HTTPException(422, "Moteur IA inconnu.")
+        engine = {"provider": body.provider, "format": (preset or {}).get("format", body.format),
+                  "url": preset["url"] if preset else ai.check_url(body.url),
+                  "model": body.model.strip(), "token": body.token}
+        if not engine["token"]:
+            # Jeton gardé seulement pour la même adresse : il ne part jamais vers un autre serveur.
+            saved = store.get_engine(user["id"])
+            if saved and (saved["url"], saved["format"]) == (engine["url"], engine["format"]):
+                engine["token"] = saved["token"]
+        if preset and not engine["token"]:
+            raise HTTPException(422, "Saisissez le jeton du moteur IA.")
+        return engine
+
+    def count_ai_call(user: dict) -> None:
+        if ai_calls.full(str(user["id"])):
+            raise HTTPException(429, "Trop d'analyses en une heure. Réessayez plus tard.")
+        ai_calls.add(str(user["id"]))
+
+    @app.get("/api/ai")
+    def get_engine(user=Depends(current_user)):
+        engine = store.get_engine(user["id"])
+        if engine:
+            engine["has_token"] = bool(engine.pop("token"))  # le jeton ne ressort jamais
+        return {"presets": ai.PRESETS, "engine": engine}
+
+    @app.put("/api/ai")
+    def set_engine(body: Engine, user=Depends(current_user)):
+        engine = engine_from(body, user)
+        if not engine["model"]:
+            raise HTTPException(422, "Choisissez un modèle.")
+        store.save_engine(user["id"], engine)
+        return {"ok": True}
+
+    @app.delete("/api/ai")
+    def remove_engine(user=Depends(current_user)):
+        store.save_engine(user["id"], None)
+        return {"ok": True}
+
+    @app.post("/api/ai/models")
+    async def models(body: Engine, user=Depends(current_user)):
+        count_ai_call(user)
+        engine = await run_in_threadpool(engine_from, body, user)
+        return {"models": await ai.list_models(engine, settings.ai_allow_private)}
+
+    @app.post("/api/ai/page")
+    async def analyse_page(body: PageImage, user=Depends(current_user)):
+        engine = await run_in_threadpool(store.get_engine, user["id"])
+        if not engine:
+            raise HTTPException(400, "Configurez d'abord un moteur IA dans « Compte ».")
+        count_ai_call(user)
+        return {"zones": await ai.find_zones(engine, body.model_dump(), settings.ai_allow_private)}
 
     # --- Outils ---
     async def run_job(op: str, request: Request, user: dict, max_files: int) -> Response:

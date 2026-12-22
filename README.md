@@ -53,6 +53,15 @@ Tous les réglages sont décrits dans [.env.example](.env.example). Pour une ins
 Le volume `data` contient la base (`paperolle.db`) et, si `SECRET_KEY` est vide, la clé `secret.key`. Sans la clé,
 les identités et signatures sont illisibles : la sauvegarder, de préférence à part.
 
+## Mode vision (IA, facultatif)
+
+Dans « Modifier », un moteur d'IA repère les zones à remplir : celles que l'identité choisie connaît sont remplies, les
+autres sont surlignées et se remplissent d'un clic (`Tab` passe à la suivante). Une signature n'est jamais posée sans clic.
+
+Rien n'est actif par défaut. Chaque compte choisit son moteur dans « Compte » (Claude, OpenAI, Mistral, Gemini,
+OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du réseau local comme Ollama :
+`AI_ALLOW_PRIVATE=true`.
+
 ## Sécurité et confidentialité
 
 - Aucun document n'est conservé : les fichiers sont supprimés dès le résultat envoyé.
@@ -61,6 +70,8 @@ les identités et signatures sont illisibles : la sauvegarder, de préférence �
 - Identités et signatures sont chiffrées en base et visibles de leur seul propriétaire dans l'application. La
   personne qui administre le serveur détient la clé : elle peut techniquement les lire.
 - Mots de passe hachés avec Argon2, essais de connexion limités, inscriptions fermées par défaut.
+- Le mode vision envoie au moteur choisi l'image et le texte des pages analysées, ainsi que les libellés de l'identité,
+  jamais leurs valeurs. Le jeton est chiffré en base et ne ressort pas de l'API.
 - Une signature insérée est une image, pas une signature électronique certifiée.
 
 Pour signaler une faille : onglet « Security » du dépôt GitHub, pas de ticket public.
@@ -83,6 +94,7 @@ bureautiques demandent LibreOffice ; leurs tests sont ignorés s'il est absent.
 | `paperolle/store.py` | Base SQLite, chiffrement |
 | `paperolle/runner.py`, `worker.py` | Lancement isolé des tâches |
 | `paperolle/jobs.py` | Opérations sur les fichiers |
+| `paperolle/ai.py` | Mode vision : appel du moteur d'IA |
 | `paperolle/static/` | Interface, sans étape de construction |
 
 ## Licence

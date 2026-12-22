@@ -7,6 +7,7 @@ import { actionButton, api, download, field, fill, h, runTool, toast } from "./u
 import { drawPage, isPdf, lazy, openPdf } from "./pdf.js";
 import { go, render, state } from "./app.js";
 import { dropZone, pickPdf } from "./tools.js";
+import { findZones, partOf } from "./vision.js";
 
 const FONTS = { sans: "Sans", bold: "Sans gras", serif: "Serif", mono: "Machine à écrire", hand: "Manuscrit" };
 const documents = new WeakMap(); // fichier → modifications en cours
@@ -15,6 +16,7 @@ const style = { font: "sans", size: 12, color: "#000000" }; // dernier style uti
 let current = null;
 let zoom = 1;
 let identityId = null;
+let hint = ""; // précision donnée au mode vision
 
 export const hasEdits = () => Boolean(current?.history.length);
 
@@ -75,6 +77,8 @@ function mount(main, doc, files, signal) {
   const stage = h("div.stage", { tabIndex: -1 });
   const props = h("div.props");
   const vault = h("div.vault");
+  const vision = h("div.vision");
+  let identity = null; // identité affichée dans le panneau
   let selected = null; // {page, item}
   let observer = null;
 
@@ -157,7 +161,7 @@ function mount(main, doc, files, signal) {
 
   function place(item, node, scale) {
     Object.assign(node.style, { left: `${item.x * scale}px`, top: `${item.y * scale}px`, transform: `rotate(${item.angle}deg)` });
-    if (item.type === "image") Object.assign(node.style, { width: `${item.w * scale}px`, height: `${item.h * scale}px` });
+    if (item.type !== "text") Object.assign(node.style, { width: `${item.w * scale}px`, height: `${item.h * scale}px` });
     else node.style.fontSize = `${item.size * scale}px`;
   }
 
@@ -176,27 +180,49 @@ function mount(main, doc, files, signal) {
 
   function itemNode(page, item) {
     const { scale } = nodes.get(page.index);
+    const swap = (other) => {
+      page.items = page.items.map((i) => (i === item ? other : i));
+      const fresh = itemNode(page, other);
+      node.replaceWith(fresh);
+      return fresh;
+    };
     const node = h("div.item." + item.type, { tabIndex: 0 });
     node.item = item;
     let text = null;
     if (item.type === "image") node.append(h("img", { src: assets[item.asset].url, alt: "", draggable: false }));
-    else {
+    else if (item.type === "zone") {
+      node.classList.add(`kind-${item.kind}`);
+      node.title = `À remplir : ${item.label}`;
+      node.setAttribute("role", "button");
+      node.setAttribute("aria-label", node.title);
+      node.append(h("span.zone-label", { style: { fontSize: `${Math.min(13, Math.max(7, item.h * scale * 0.62))}px` } }, item.label));
+      node.edit = () => fillZone(page, item, swap).catch((e) => toast(e.message, true));
+    } else {
       text = h("div.text", { textContent: item.text, spellcheck: false });
       text.style.fontFamily = `ppl-${item.font}`;
       text.style.color = item.color;
       node.append(text);
       text.oninput = () => {
         item.text = text.innerText.replace(/\n$/, "");
+        delete item.auto; // corrigé à la main : une nouvelle analyse n'y touche plus
         measure(item, node, scale);
         place(item, node, scale);
       };
       text.onblur = () => {
         text.contentEditable = "false";
         node.classList.remove("editing");
-        if (!item.text.trim()) { page.items = page.items.filter((i) => i !== item); node.remove(); if (selected?.item === item) select(null); }
+        if (!item.text.trim() && item.zone) { // laissée vide : la zone redevient visible
+          if (selected?.item === item) select(null);
+          swap(item.zone);
+        } else if (!item.text.trim()) { page.items = page.items.filter((i) => i !== item); node.remove(); if (selected?.item === item) select(null); }
       };
-      node.edit = () => {
-        remember();
+      text.onkeydown = (e) => {
+        if (e.key !== "Tab" || !item.zone) return;
+        e.preventDefault();
+        nextZone(e.shiftKey ? -1 : 1);
+      };
+      node.edit = (keep = true) => {
+        if (keep) remember();
         node.classList.add("editing");
         text.contentEditable = "plaintext-only";
         text.focus();
@@ -243,7 +269,8 @@ function mount(main, doc, files, signal) {
           const [x, y] = turn(dx / scale, dy / scale, -total);
           const factor = Math.max(0.05, 1 + (x * from.w + y * from.h) / (from.w ** 2 + from.h ** 2));
           Object.assign(item, from);
-          if (item.type === "image") resize(item, from.w * factor, from.h * factor);
+          if (item.type === "zone") resize(item, Math.max(5, from.w + x), Math.max(5, from.h + y));
+          else if (item.type === "image") resize(item, from.w * factor, from.h * factor);
           else {
             item.size = Math.min(400, Math.max(4, Math.round(from.size * factor * 2) / 2));
             style.size = item.size;
@@ -254,7 +281,11 @@ function mount(main, doc, files, signal) {
         place(item, node, scale);
       };
       const stop = new AbortController();
-      const end = () => { stop.abort(); if (moved) drawProps(); };
+      const end = (e) => {
+        stop.abort();
+        if (moved) drawProps();
+        else if (item.type === "zone" && mode === "move" && e.type === "pointerup") node.edit();
+      };
       window.addEventListener("pointermove", onmove, { signal: stop.signal });
       window.addEventListener("pointerup", end, { signal: stop.signal });
       window.addEventListener("pointercancel", end, { signal: stop.signal });
@@ -269,15 +300,156 @@ function mount(main, doc, files, signal) {
     drawProps();
   }
 
-  function insert(values, center = null) {
-    // Page la plus visible, élément au milieu de la zone affichée.
+  // --- Zones à remplir (mode vision) ---
+  const ruler = h("canvas").getContext("2d");
+
+  /** Texte posé dans une zone : taille réduite s'il le faut, aligné à gauche et centré en hauteur. */
+  function textIn(zone, value, more = {}) {
+    let text = value;
+    if (zone.h < 2.4 * 8) text = text.replace(/\s*\n\s*/g, ", ");
+    const lines = text.split("\n");
+    ruler.font = `100px ppl-${style.font}`;
+    const widest = Math.max(1, ...lines.map((line) => ruler.measureText(line).width / 100));
+    const limit = Math.min(12, zone.h / (1.2 * lines.length), (zone.w - 2) / widest);
+    return { type: "text", text, font: style.font, color: style.color, size: Math.max(6, Math.floor(limit * 2) / 2),
+      x: zone.x, y: zone.y, w: zone.w, h: zone.h, angle: zone.angle, zone, ...more };
+  }
+
+  function settle(page, node, center = false) {
+    const { item } = node;
+    const { zone } = item;
+    const { scale } = nodes.get(page.index);
+    measure(item, node, scale);
+    const [dx, dy] = center ? [0, 0] : turn((item.w - zone.w) / 2 + 1, 0, item.angle);
+    item.x = zone.x + zone.w / 2 + dx - item.w / 2;
+    item.y = zone.y + zone.h / 2 + dy - item.h / 2;
+    place(item, node, scale);
+  }
+
+  async function fillZone(page, zone, swap) {
+    if (zone.kind === "signature") {
+      const image = identity?.images[0];
+      if (!image) throw new Error("L'identité choisie n'a pas de signature : ajoutez-la dans « Identités ».");
+      const asset = await loadImage(image);
+      if (!page.items.includes(zone)) return;
+      const { ratio } = assets[asset];
+      const w = Math.min(zone.w, zone.h * ratio);
+      const hgt = w / ratio;
+      remember();
+      const node = swap({ type: "image", asset, w, h: hgt, angle: zone.angle,
+        x: zone.x + (zone.w - w) / 2, y: zone.y + (zone.h - hgt) / 2 });
+      node.focus({ preventScroll: true });
+      return;
+    }
+    remember();
+    const value = { check: "X", date: new Date().toLocaleDateString("fr-FR") }[zone.kind] || "";
+    const node = swap(textIn(zone, value));
+    settle(page, node, zone.kind === "check");
+    select(page, node.item, node);
+    if (zone.kind === "check") node.focus({ preventScroll: true });
+    else node.edit(false);
+  }
+
+  function nextZone(step = 1) {
+    const all = [...stage.querySelectorAll(".item.zone, .item.editing, .item.selected")];
+    const from = all.findIndex((n) => n.matches(".editing, .selected"));
+    const order = step > 0 ? [...all.slice(from + 1), ...all.slice(0, from + 1)]
+      : [...all.slice(0, Math.max(from, 0)).reverse(), ...all.slice(Math.max(from, 0)).reverse()];
+    const target = order.find((n) => n.matches(".zone") && !n.matches(".selected")) || order.find((n) => n.matches(".zone"));
+    document.activeElement?.blur?.();
+    if (!target) return;
+    target.scrollIntoView({ block: "center", inline: "nearest" });
+    // Une signature n'est jamais posée sans un clic sur sa zone.
+    if (["text", "date"].includes(target.item.kind)) target.edit();
+    else target.focus({ preventScroll: true });
+  }
+
+  async function analyse(say, onlyVisible) {
+    const chosen = identity;
+    if (!chosen) throw new Error("Créez d'abord une identité.");
+    document.activeElement?.blur?.();
+    const filled = chosen.fields.filter((f) => f.value && f.label);
+    const queue = (onlyVisible ? [visiblePage()] : [...doc.pages]).map((p) => ({ ...p }));
+    if (queue.length > 10 && !confirm(`Envoyer ${queue.length} pages au moteur IA ?`)) return;
+    const errors = [];
+    const total = queue.length;
+    let [done, placed, left, saved] = [0, 0, 0, false];
+    const progress = () => say(`Analyse ${done}/${total}…`);
+    progress();
+    const work = async () => {
+      while (queue.length && !signal.aborted) {
+        const asked = queue.shift();
+        try {
+          const source = await doc.pdf.getPage(asked.index + 1);
+          const zones = await findZones(source, asked, chosen, filled.map((f) => f.label), hint.trim());
+          const page = doc.pages.find((p) => p.index === asked.index);
+          if (signal.aborted || !page) continue;
+          if (!saved) { remember(); saved = true; }
+          // Une nouvelle analyse remplace la précédente, sauf ce qui a été écrit ou corrigé à la main.
+          page.items = page.items.filter((i) => i.type !== "zone" && !i.auto);
+          const taken = [...page.items];
+          for (const { field: index, part, ...rest } of zones) {
+            const zone = { type: "zone", ...rest };
+            const [cx, cy] = [zone.x + zone.w / 2, zone.y + zone.h / 2];
+            if (taken.some((i) => Math.abs(i.x + i.w / 2 - cx) < (i.w + zone.w) / 3 && Math.abs(i.y + i.h / 2 - cy) < (i.h + zone.h) / 3)) continue;
+            const value = index >= 0 ? partOf(filled[index].value, part) : "";
+            page.items.push(value ? textIn(zone, value, { auto: true }) : zone);
+            if (value) placed++; else left++;
+          }
+          drawItems(page);
+          for (const node of nodes.get(page.index).layer.children) if (node.item.auto) settle(page, node);
+        } catch (e) { errors.push(e.message); }
+        done++;
+        progress();
+      }
+    };
+    await Promise.all([work(), work(), work()]);
+    if (signal.aborted) return;
+    select(null);
+    if (errors.length) toast(`${errors.length} page(s) non analysée(s) : ${errors[0]}`, true);
+    if (errors.length < total) toast(placed + left ? `${placed} champ(s) rempli(s), ${left} à compléter. Vérifiez avant d'enregistrer.` : "Aucune zone à remplir trouvée.");
+  }
+
+  const remaining = h("div.remaining", { hidden: true });
+  const countZones = () => {
+    const count = stage.querySelectorAll(".item.zone").length;
+    remaining.hidden = !count;
+    remaining.replaceChildren(h("strong", `${count} zone${count > 1 ? "s" : ""} à remplir`),
+      h("button", { type: "button", onclick: () => nextZone() }, "Suivante"));
+  };
+  const watcher = new MutationObserver(countZones);
+  watcher.observe(stage, { childList: true, subtree: true });
+
+  async function drawVision() {
+    const { engine } = await api("GET", "ai");
+    if (signal.aborted) return;
+    if (!engine) {
+      return vision.replaceChildren(h("p.muted", "Remplit le document avec l'identité et repère les zones restantes."),
+        h("a", { href: "#account" }, "Configurer un moteur IA"));
+    }
+    vision.replaceChildren(
+      h("input", { value: hint, maxLength: 500, placeholder: "Précision (ex. : je suis le locataire)", ariaLabel: "Précision pour l'IA",
+        oninput: (e) => { hint = e.target.value; } }),
+      h("div.actions", actionButton("Remplir avec l'IA", (say) => analyse(say, false), "secondary"),
+        doc.pages.length > 1 && actionButton("Cette page", (say) => analyse(say, true), "secondary")),
+      h("p.muted.small", `Pages envoyées à ${new URL(engine.url).host} ; les valeurs de l'identité ne le sont pas.`));
+  }
+
+  function visiblePage() {
     const view = stage.getBoundingClientRect();
     const middle = (Math.max(view.top, 0) + Math.min(view.bottom, innerHeight)) / 2;
     const distance = (p) => {
       const b = nodes.get(p.index).wrap.getBoundingClientRect();
       return Math.max(b.top - middle, middle - b.bottom, 0);
     };
-    const page = doc.pages.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+    return doc.pages.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+  }
+
+  function insert(values) {
+    // Page la plus visible, élément au milieu de la zone affichée.
+    const view = stage.getBoundingClientRect();
+    const middle = (Math.max(view.top, 0) + Math.min(view.bottom, innerHeight)) / 2;
+    const page = visiblePage();
     const box = nodes.get(page.index).wrap.getBoundingClientRect();
     const { scale } = nodes.get(page.index);
     const angle = angleOf(page);
@@ -316,6 +488,11 @@ function mount(main, doc, files, signal) {
       return props.replaceChildren(h("p.muted", "Cliquez sur un élément pour le régler, double-cliquez sur un texte pour l'écrire."));
     }
     const { page, item, node } = selected;
+    if (item.type === "zone") {
+      return props.replaceChildren(h("p", "À remplir : ", h("strong", item.label)),
+        h("div.actions", h("button", { onclick: () => node.edit() }, "Remplir"),
+          h("button.danger", { onclick: removeSelected }, "Retirer la zone")));
+    }
     const update = (key, value) => {
       remember();
       item[key] = value;
@@ -342,6 +519,12 @@ function mount(main, doc, files, signal) {
   }
 
   // --- Identités ---
+  async function loadImage(image) {
+    const response = await fetch(`/api/images/${image.id}`);
+    if (!response.ok) throw new Error("Image introuvable.");
+    return addAsset(await response.blob());
+  }
+
   async function drawVault() {
     const list = await api("GET", "identities");
     if (signal.aborted) return;
@@ -350,6 +533,7 @@ function mount(main, doc, files, signal) {
         h("a", { href: "#identities" }, "Créer une identité"));
     }
     const chosen = list.find((i) => i.id === identityId) || list[0];
+    identity = chosen;
     const filled = chosen.fields.filter((f) => f.value);
     vault.replaceChildren(
       h("select", { ariaLabel: "Identité", onchange: (e) => { identityId = +e.target.value; drawVault(); } },
@@ -357,11 +541,7 @@ function mount(main, doc, files, signal) {
       h("div.signatures", chosen.images.map((image) => h("button", {
         title: `Insérer « ${image.name} »`,
         onclick: async () => {
-          try {
-            const response = await fetch(`/api/images/${image.id}`);
-            if (!response.ok) throw new Error("Image introuvable.");
-            insertImage(await addAsset(await response.blob()));
-          } catch (e) { toast(e.message, true); }
+          try { insertImage(await loadImage(image)); } catch (e) { toast(e.message, true); }
         },
       }, h("img", { src: `/api/images/${image.id}`, alt: image.name })))),
       h("div.chips", filled.map((f) => h("button", { title: f.value, onclick: () => insertText(f.value) }, f.label)),
@@ -374,14 +554,15 @@ function mount(main, doc, files, signal) {
     const used = [...new Set(doc.pages.flatMap((p) => p.items).filter((i) => i.type === "image").map((i) => i.asset))];
     const pages = doc.pages.map((p) => ({
       index: p.index, rotate: p.rotate,
-      items: p.items.map((i) => (i.type === "image" ? { ...i, file: used.indexOf(i.asset) + 1 } : i)),
+      items: p.items.filter((i) => i.type !== "zone").map(({ zone, auto, ...i }) => (i.type === "image" ? { ...i, file: used.indexOf(i.asset) + 1 } : i)),
     }));
     const { file } = await runTool("edit", [doc.file, ...used.map((a) => assets[a].blob)], { pages },
       (p) => say(p < 1 ? `Envoi ${Math.round(p * 100)} %` : "Traitement…"));
     download(file);
     state.results.unshift({ file, note: "" });
     state.results.length = Math.min(state.results.length, 5);
-    toast(`${file.name} téléchargé`);
+    const empty = doc.pages.flatMap((p) => p.items).filter((i) => i.type === "zone").length;
+    toast(`${file.name} téléchargé${empty ? ` ; ${empty} zone(s) non remplie(s), absentes du PDF` : ""}`);
   }
 
   const picker = h("input", {
@@ -402,6 +583,7 @@ function mount(main, doc, files, signal) {
         h("button", { onclick: () => insertText(new Date().toLocaleDateString("fr-FR")) }, "+ Date"),
         h("button", { onclick: () => insertText("Lu et approuvé") }, "+ Lu et approuvé"), picker),
       h("h2", "Identité"), vault,
+      h("h2", "Mode vision"), vision, remaining,
       h("h2", "Élément"), props,
       h("div.save", actionButton("Enregistrer le PDF", save),
         h("div.actions", undo,
@@ -444,9 +626,10 @@ function mount(main, doc, files, signal) {
   }, { signal });
   let width = innerWidth;
   window.addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; drawAll(); } }, { signal });
-  signal.addEventListener("abort", () => observer?.disconnect());
+  signal.addEventListener("abort", () => { observer?.disconnect(); watcher.disconnect(); });
 
   // Les polices doivent être prêtes avant de mesurer les textes.
   Promise.all(Object.keys(FONTS).map((f) => document.fonts.load(`12px ppl-${f}`))).then(() => { if (!signal.aborted) drawAll(); });
   drawVault().catch((e) => toast(e.message, true));
+  drawVision().catch((e) => toast(e.message, true));
 }

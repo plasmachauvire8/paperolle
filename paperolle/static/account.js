@@ -1,6 +1,7 @@
 // Identités et mot de passe.
 import { actionButton, api, field, fill, h, toast } from "./ui.js";
 import { state } from "./app.js";
+import { enginePanel } from "./engine.js";
 
 const PRESETS = {
   person: ["Nom complet", "Adresse", "Code postal et ville", "Téléphone", "E-mail"],
@@ -126,5 +127,6 @@ export function accountView(main) {
       await api("POST", "password", { current: old.value, password: fresh.value });
       old.value = fresh.value = "";
       toast("Mot de passe changé, autres sessions fermées");
-    }));
+    }),
+    enginePanel());
 }
