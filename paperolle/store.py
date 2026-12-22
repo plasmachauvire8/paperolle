@@ -10,6 +10,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -66,7 +67,20 @@ CREATE INDEX IF NOT EXISTS identities_user ON identities(user_id);
 CREATE INDEX IF NOT EXISTS images_identity ON images(identity_id);
 """
 
-_hasher = PasswordHasher()
+class _Hasher(PasswordHasher):
+    """Argon2 occupe 64 Mo par calcul : quatre à la fois au plus, les autres attendent leur tour."""
+    _slots = threading.BoundedSemaphore(4)
+
+    def hash(self, *args, **kwargs):
+        with self._slots:
+            return super().hash(*args, **kwargs)
+
+    def verify(self, *args, **kwargs):
+        with self._slots:
+            return super().verify(*args, **kwargs)
+
+
+_hasher = _Hasher()
 # Vérifié quand le compte n'existe pas, pour que la réponse prenne le même temps.
 _DUMMY_HASH = _hasher.hash(secrets.token_hex(16))
 

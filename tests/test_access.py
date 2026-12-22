@@ -63,6 +63,32 @@ def test_login_is_rate_limited(client):
     assert codes == [403] * 8 + [429]
 
 
+def test_password_hashing_is_bounded(monkeypatch):
+    # Des connexions simultanées ne doivent pas épuiser la mémoire du serveur.
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from argon2 import PasswordHasher
+
+    from paperolle import store
+    lock, running, peak = threading.Lock(), 0, 0
+
+    def slow(*_):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return True
+    monkeypatch.setattr(PasswordHasher, "verify", slow)
+    with ThreadPoolExecutor(12) as pool:
+        assert all(pool.map(lambda _: store._hasher.verify("h", "p"), range(12)))
+    assert peak == 4
+
+
 def test_accounts_admin(client):
     weak = client.post("/api/users", json={"username": "bob", "password": "court"})
     assert weak.status_code == 422 and "12" in weak.json()["error"]
