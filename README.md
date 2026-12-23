@@ -52,6 +52,11 @@ Tous les réglages sont décrits dans [.env.example](.env.example). Pour une ins
 `LEGAL_HOST`, `LOG_DAYS`, `BACKUP_DAYS`), l'adresse publique pour le référencement (`PUBLIC_URL`)
 et des limites (`MAX_UPLOAD_MB`, `JOBS_PER_HOUR`…) adaptées à la machine.
 
+### Journal d'activité
+
+`EVENT_LOG` écrit une ligne JSON par action (connexion, outil, analyse IA, administration…) : date, adresse IP, compte,
+navigateur, outil, tailles, durée et résultat. Ni contenu ni nom de fichier. Rien n'est écrit par défaut.
+
 ### Sauvegarde
 
 Le volume `data` contient la base (`paperolle.db`), les fichiers conservés (`files/`) et, si `SECRET_KEY` est vide, la clé `secret.key`. Sans la clé,

@@ -44,6 +44,9 @@ class Settings:
     legal_host: str = field(default_factory=lambda: os.environ.get("LEGAL_HOST", "").strip())
     log_days: int = field(default_factory=lambda: _int("LOG_DAYS", 0))
     backup_days: int = field(default_factory=lambda: _int("BACKUP_DAYS", 0))
+    # Journal d'activité (JSON Lines) pour un outil de supervision. Vide : aucun.
+    event_log: str = field(default_factory=lambda: os.environ.get("EVENT_LOG", "").strip())
+    event_instance: str = field(default_factory=lambda: os.environ.get("EVENT_INSTANCE", "").strip())
     # Adresse publique : avec ALLOW_GUESTS, ouvre la page d'accueil aux moteurs de recherche (voir seo.py).
     public_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_URL", "").strip())
     source_url: str = field(default_factory=lambda: os.environ.get("SOURCE_URL", ""))

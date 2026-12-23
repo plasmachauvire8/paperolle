@@ -14,7 +14,7 @@ COPY LICENSE.md LICENSE_USE.md LICENSE_PAPEROLLE.md TRADEMARK.md THIRD_PARTY.md 
 COPY paperolle paperolle
 RUN python -m compileall -q paperolle \
  && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin paperolle \
- && install -d -o paperolle -g paperolle -m 700 /data /run/paperolle
+ && install -d -o paperolle -g paperolle -m 700 /data /run/paperolle /logs
 
 USER paperolle
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DATA_DIR=/data LANG=C.UTF-8

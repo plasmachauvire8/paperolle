@@ -174,6 +174,10 @@ class Store:
                 "FROM users ORDER BY username COLLATE NOCASE", (int(time.time()),))
             return [dict(r) for r in rows]
 
+    def user_exists(self, username: str) -> bool:
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone() is not None
+
     def check_password(self, username: str, password: str) -> dict | None:
         with self._db() as db:
             row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()

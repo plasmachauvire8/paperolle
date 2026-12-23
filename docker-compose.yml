@@ -20,7 +20,7 @@ services:
       WORKER_SOCKET: /run/paperolle/worker.sock
     mem_limit: ${APP_MEMORY:-1536m}  # doit dépasser TMP_SIZE d'au moins 400 Mo
     ports: ["${LISTEN:-127.0.0.1:8080}:8080"]
-    volumes: ["data:/data", "socket:/run/paperolle"]
+    volumes: ["data:/data", "socket:/run/paperolle", "${LOG_DIR:-logs}:/logs"]
     tmpfs: ["/tmp:size=${TMP_SIZE:-1g},mode=1777"]
     depends_on: [worker]
     healthcheck:
@@ -45,4 +45,5 @@ services:
 
 volumes:
   data:
+  logs:
   socket:

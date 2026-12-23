@@ -26,6 +26,7 @@ from starlette.background import BackgroundTask
 
 from . import __version__, ai, seo
 from .config import Settings
+from .journal import Journal
 from .runner import JobError, Runner
 from .store import Store, StoreError
 
@@ -218,6 +219,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.add_middleware(Guard, upload=settings.max_upload, secure=settings.cookie_secure,
                        indexed=frozenset(seo.INDEXED if seo.public(settings) else ()))
+    if settings.event_log:
+        app.add_middleware(Journal, path=settings.event_log, instance=settings.event_instance)
+
+    def note(request: Request, **details) -> None:
+        """Précisions pour le journal d'activité : jamais de contenu ni de nom de fichier."""
+        request.state.details = getattr(request.state, "details", {}) | details
 
     @app.exception_handler(HTTPException)
     async def http_error(_, e: HTTPException):
@@ -247,6 +254,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = store.session_user(request.cookies.get(cookie, ""))
         if not user:
             raise HTTPException(401, "Connexion requise.")
+        request.state.account = user["username"]
         return user
 
     def current_user(user: dict = Depends(logged_in)) -> dict:
@@ -273,6 +281,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def check_login(request: Request, username: str, password: str) -> dict:
         ip = client_key(request)
         account = f"{ip}|{username.lower()}"
+        if store.user_exists(username):
+            # Un nom inconnu n'est pas journalisé : ce peut être un mot de passe tapé dans la mauvaise case.
+            request.state.account = username
         if by_ip.full(ip) or by_account.full(account) or by_name.full(username.lower()):
             raise HTTPException(429, "Trop d'essais. Réessayez dans 15 minutes.")
         user = store.check_password(username, password)
@@ -286,13 +297,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/state")
     def state(request: Request):
         user = store.session_user(request.cookies.get(cookie, ""))
+        request.state.account = user["username"] if user else ""
         return {"app": settings.app_name, "version": __version__, "source": settings.source_url,
                 "setup": not store.has_users(), "registration": settings.allow_registration,
                 "guests": settings.allow_guests,
                 # Page de confidentialité : seulement si des inconnus peuvent utiliser le serveur.
                 "legal": {"name": settings.legal_name, "contact": settings.legal_contact, "host": settings.legal_host,
                           "log_days": settings.log_days, "backup_days": settings.backup_days,
-                          "session_days": settings.session_days,
+                          "session_days": settings.session_days, "journal": bool(settings.event_log),
                           "guests": settings.allow_guests, "registration": settings.allow_registration}
                 if settings.allow_guests or settings.allow_registration else None,
                 "max_upload_mb": settings.max_upload_mb if user else guest_upload_mb, "max_files": settings.max_files,
@@ -308,7 +320,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not setup_code or not hmac.compare_digest(body.code.strip().encode(), setup_code.encode()):
             by_ip.add(ip)
             raise HTTPException(403, "Code d'installation incorrect (voir les journaux du serveur).")
-        return start_session(response, store.create_user(body.username, body.password, True, first=True))
+        user_id = store.create_user(body.username, body.password, True, first=True)
+        request.state.account = body.username
+        return start_session(response, user_id)
 
     @app.post("/api/login")
     def login(body: Credentials, request: Request, response: Response):
@@ -322,11 +336,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if registrations.full(ip):
             raise HTTPException(429, "Trop d'inscriptions depuis cette adresse.")
         registrations.add(ip)
-        return start_session(response, store.create_user(body.username, body.password))
+        user_id = store.create_user(body.username, body.password)
+        request.state.account = body.username
+        return start_session(response, user_id)
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response):
-        store.close_session(request.cookies.get(cookie, ""))
+        token = request.cookies.get(cookie, "")
+        request.state.account = (store.session_user(token) or {}).get("username", "")
+        store.close_session(token)
         response.delete_cookie(cookie, path="/", secure=settings.cookie_secure, httponly=True, samesite="strict")
         return {"ok": True}
 
@@ -471,6 +489,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, "Saisissez le jeton du moteur IA.")
         return engine
 
+    def tokens(usage: dict | None) -> dict:
+        return {f"tokens_{k}" if k != "cost" else "cost_usd": usage[k]
+                for k in ("input", "output", "cost") if usage and usage.get(k) is not None}
+
     def count_ai_call(user: dict) -> None:
         if ai_calls.full(str(user["id"])):
             raise HTTPException(429, "Trop d'analyses en une heure. Réessayez plus tard.")
@@ -515,12 +537,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"models": await ai.list_models(engine, settings.ai_allow_private)}
 
     @app.post("/api/ai/page")
-    async def analyse_page(body: PageImage, user=Depends(current_user)):
+    async def analyse_page(body: PageImage, request: Request, user=Depends(current_user)):
         engine = await run_in_threadpool(store.get_engine, user["id"])
         if not engine:
             raise HTTPException(400, "Configurez d'abord un moteur IA dans « Compte ».")
         count_ai_call(user)
-        zones, usage = await ai.find_zones(engine, body.model_dump(), settings.ai_allow_private)
+        note(request, provider=engine["provider"], model=engine["model"])
+        try:
+            zones, usage = await ai.find_zones(engine, body.model_dump(), settings.ai_allow_private)
+        except ai.AiError as e:
+            note(request, **tokens(e.usage))
+            raise
+        note(request, zones=len(zones), **tokens(usage))
         return {"zones": zones, "usage": usage}
 
     # --- Outils ---
@@ -548,6 +576,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with request.form(max_files=max_files, max_fields=5, max_part_size=4 * 1024 * 1024) as form:
             uploads = [f for f in form.getlist("files") if not isinstance(f, str)]
             files = [(f.filename or "fichier", f.file) for f in uploads]
+            note(request, op=op, files=len(files))
             raw = form.get("params", "{}")
             try:
                 params = json.loads(raw)
@@ -595,6 +624,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def tool(op: str, request: Request, user=Depends(visitor)):
         if op not in OPERATIONS:
             raise HTTPException(404, "Outil inconnu.")
+        note(request, op=op)
         return await run_job(op, request, user, settings.max_files)
 
     # --- Pages ---
