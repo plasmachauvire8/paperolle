@@ -7,6 +7,8 @@ const cache = new WeakMap();
 
 export const isPdf = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 export const isImage = (file) => /^image\/(png|jpeg|gif|webp|bmp|avif|svg\+xml)$/.test(file.type);
+/** Image en pixels, que le navigateur sait réduire. */
+export const isPhoto = (file) => isImage(file) && file.type !== "image/svg+xml";
 
 export function openPdf(file) {
   if (!cache.has(file)) {

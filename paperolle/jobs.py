@@ -41,7 +41,10 @@ OFFICE_EXT = {
     "odg", "fodg", "vsd", "vsdx", "pub", "svg", "wmf", "emf", "html", "htm", "xhtml",
 }
 
-Image.MAX_IMAGE_PIXELS = 100_000_000
+# Au-delà, une image est réduite au lieu d'être refusée (voir load_image) : la limite de Pillow
+# est remplacée par un contrôle de la mémoire nécessaire.
+Image.MAX_IMAGE_PIXELS = None
+MAX_PIXELS = 100_000_000
 
 
 class UserError(Exception):
@@ -181,14 +184,16 @@ def image_to_pdf(ctx: Context, path: Path, page_mode: str) -> Path:
                 im.seek(n)
                 orientation = im.getexif().get(274, 1)
                 # JPEG intégré sans réencodage : l'orientation passe par la rotation de la page.
-                if im.format == "JPEG" and im.mode in ("RGB", "L") and orientation in (1, 3, 6, 8):
+                huge, longest = im.width * im.height > MAX_PIXELS, max(im.size)
+                dpi = im.info.get("dpi", (96, 96))[0]
+                if not huge and im.format == "JPEG" and im.mode in ("RGB", "L") and orientation in (1, 3, 6, 8):
                     src, turn = path, {1: 0, 3: 180, 6: 90, 8: 270}[orientation]
                 else:
-                    src, turn = flatten(ImageOps.exif_transpose(im)), 0
+                    src, turn = flatten(ImageOps.exif_transpose(load_image(ctx, im))), 0
                 w, h = im.size if src is path else src.size
                 if page_mode == "image":
-                    dpi = im.info.get("dpi", (96, 96))[0]
                     dpi = float(dpi) if 50 <= float(dpi) <= 1200 else 96
+                    dpi *= max(w, h) / longest  # image réduite : la page garde sa taille
                     pw, ph = w * 72 / dpi, h * 72 / dpi
                     shrink = min(1, 14400 / max(pw, ph))
                     pw, ph, margin = pw * shrink, ph * shrink, 0
@@ -200,16 +205,21 @@ def image_to_pdf(ctx: Context, path: Path, page_mode: str) -> Path:
                     scale = min(scale, 1)  # 72 ppp au minimum : ne pas agrandir une petite image
                 c = c or canvas.Canvas(str(out))
                 c.setPageSize((pw, ph))
-                if src is not path:
+                if src is path:
+                    src = str(jpeg_copy(ctx, path))
+                elif huge:
+                    small, src = src, str(ctx.tmp(".jpg"))
+                    small.save(src, "JPEG", quality=90)
+                else:
                     from reportlab.lib.utils import ImageReader
                     src = ImageReader(src)
-                c.drawImage(src if src is not path else str(jpeg_copy(ctx, path)),
+                c.drawImage(src,
                             (pw - w * scale) / 2, (ph - h * scale) / 2, w * scale, h * scale)
                 c.showPage()
                 turns.append(turn)
         c.save()
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise UserError("image trop grande.") from None
+    except MemoryError:
+        raise UserError("image trop grande pour la mémoire du serveur.") from None
     except (OSError, SyntaxError, ValueError):
         raise UserError("image illisible.") from None
     if any(turns):
@@ -225,6 +235,37 @@ def jpeg_copy(ctx: Context, path: Path) -> Path:
     copy = ctx.tmp(".jpg")
     shutil.copyfile(path, copy)
     return copy
+
+
+def load_image(ctx: Context, im: Image.Image, limit: int = MAX_PIXELS) -> Image.Image:
+    """Image prête à l'emploi, ramenée sous `limit` pixels si elle les dépasse."""
+    if im.width * im.height <= limit:
+        return im
+    orientation = im.getexif().get(274, 1)
+    factor = math.ceil(math.sqrt(im.width * im.height / limit))
+    # Un JPEG se décode directement en plus petit ; sans effet sur les autres formats.
+    im.draft(None, (im.width // factor, im.height // factor))
+    if im.width * im.height * 4 > ctx.memory_mb * 1024 * 1024 * 0.6:
+        raise MemoryError
+    factor = math.ceil(math.sqrt(im.width * im.height / limit))
+    if factor == 1:
+        return im
+    # Par bandes : la conversion d'une image entière doublerait la mémoire utilisée.
+    small, step = None, factor * 256
+    for top in range(0, im.height, step):
+        band = im.crop((0, top, im.width, min(top + step, im.height)))
+        if band.mode in ("RGBA", "LA", "PA") or "transparency" in band.info:
+            band = band.convert("RGBA")
+        elif band.mode.startswith("I;16"):
+            band = band.convert("I")
+        elif band.mode in ("1", "P"):
+            band = band.convert("L" if band.mode == "1" else "RGB")
+        band = band.reduce(factor)
+        if small is None:
+            small = Image.new(band.mode, (math.ceil(im.width / factor), math.ceil(im.height / factor)))
+        small.paste(band, (0, top // factor))
+    small.getexif()[274] = orientation
+    return small
 
 
 def flatten(im: Image.Image) -> Image.Image:
@@ -455,7 +496,7 @@ def shrink_images(pdf: pikepdf.Pdf, dpi: int, quality: int) -> None:
             if obj.objgen not in masks:
                 shrink_image(obj, limit, quality)
         except (pikepdf.PdfError, pikepdf.models.image.UnsupportedImageTypeError, NotImplementedError,
-                Image.DecompressionBombError, OSError, ValueError, TypeError, AttributeError, KeyError):
+                OSError, ValueError, TypeError, AttributeError, KeyError):
             continue  # image inhabituelle : laissée intacte
 
 
@@ -467,6 +508,7 @@ def shrink_image(obj: pikepdf.Stream, limit: int, quality: int) -> None:
         known = space in ("/DeviceRGB", "/DeviceGray")
     mask = obj.get("/SMask")
     if (not known or obj.get("/BitsPerComponent") != 8 or obj.get("/ImageMask") or "/Decode" in obj
+            or int(obj.Width) * int(obj.Height) > 2 * MAX_PIXELS
             or isinstance(obj.get("/Mask"), pikepdf.Array) or (mask is not None and "/Matte" in mask)):
         return
     raw = len(obj.read_raw_bytes())
@@ -605,13 +647,13 @@ def normalized(ctx: Context, index: int, limit: int = 3000) -> Path:
         pillow_heif.register_heif_opener()
         try:
             with Image.open(ctx.files[index]) as im:
-                im = ImageOps.exif_transpose(im)
+                im = ImageOps.exif_transpose(load_image(ctx, im))
                 has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
                 im = im.convert("RGBA" if has_alpha else "RGB")
                 im.thumbnail((limit, limit), Image.Resampling.LANCZOS)
                 im.info.clear()
                 im.save(out)
-        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        except (OSError, SyntaxError, ValueError, MemoryError):
             raise UserError("Image illisible ou trop grande.") from None
     return out
 

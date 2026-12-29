@@ -1,5 +1,6 @@
 // Convertir, assembler, découper, compresser.
 import { actionButton, choice, download, field, fill, h, runTool, size, toast } from "./ui.js";
+import { fitUpload } from "./shrink.js";
 import { drawPage, isImage, isPdf, lazy, openPdf } from "./pdf.js";
 import { addFiles, closeFiles, go, render, replaceFile, state } from "./app.js";
 import { keepButton } from "./files.js";
@@ -48,6 +49,11 @@ const some = (files) => {
 };
 const progress = (say) => (p) => say(p < 1 ? `Envoi ${Math.round(p * 100)} %` : "Traitement…");
 
+/** Convertit ou assemble, en réduisant d'abord les photos si l'envoi dépasse la limite. */
+async function send(op, files, params, say) {
+  return runTool(op, await fitUpload(files, state.server.max_upload_mb, say), params, progress(say));
+}
+
 const remove = (file) => closeFiles([file]);
 const chosen = (files) => files.filter((f) => !state.skipped.has(f));
 
@@ -60,7 +66,7 @@ const tick = (file) => h("input", {
 export function offerConversion(main, file) {
   fill(main, h("p.notice", `« ${file.name} » n'est pas un PDF.`), h("div.actions",
     actionButton("Le convertir en PDF", async (say) => {
-      const { file: pdf } = await runTool("convert", [file], { page_mode: options.pageMode }, progress(say));
+      const { file: pdf } = await send("convert", [file], { page_mode: options.pageMode }, say);
       replaceFile(file, pdf);
     })));
 }
@@ -84,7 +90,7 @@ export function convertView(main) {
     dropZone("Images, Word, Excel, PowerPoint, LibreOffice, HTML, Markdown, e-mails, texte…"),
     !files.length ? "" : [fileRows(files), pageMode(), h("div.actions",
       actionButton(picked.length > 1 ? `Convertir ${picked.length} fichiers` : "Convertir", async (say) =>
-        deliver(await runTool("convert", some(picked), { page_mode: options.pageMode }, progress(say)))),
+        deliver(await send("convert", some(picked), { page_mode: options.pageMode }, say))),
       picked.length > 1 && h("button", { onclick: () => go("merge") }, "Plutôt un seul PDF"), clearButton())],
     results() || "");
 }
@@ -129,10 +135,10 @@ export function mergeView(main) {
   fill(main, h("h1", "Assembler en un seul PDF"), dropZone("Images, PDF et documents, mélangés si besoin"),
     !files.length ? "" : [h("p.muted", "Glissez les vignettes pour changer l'ordre."), grid,
       h("div.columns", field("Nom du PDF", name), pageMode()),
-      h("div.actions", actionButton("Assembler", async (say) => deliver(await runTool("merge", some(chosen(files)), {
+      h("div.actions", actionButton("Assembler", async (say) => deliver(await send("merge", some(chosen(files)), {
         name: `${name.value.trim() || "assemblage"}.pdf`, page_mode: options.pageMode,
         rotations: chosen(files).map((f) => ((rotations.get(f) || 0) % 360 + 360) % 360),
-      }, progress(say)))), clearButton())],
+      }, say))), clearButton())],
     results() || "");
 }
 

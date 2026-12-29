@@ -85,6 +85,40 @@ def test_convert_16_bits(tool):
     pdf_of(tool("convert", [("a.png", buf.getvalue())]))
 
 
+def huge(fmt, mode="RGB", size=(16384, 12288), **save):
+    """Photo de 201 mégapixels : moitié gauche rouge, moitié droite blanche."""
+    red, white = {"RGB": ((255, 0, 0), (255, 255, 255)), "RGBA": ((255, 0, 0, 255), (0, 0, 0, 0))}[mode]
+    im = Image.new(mode, size, white)
+    im.paste(red, (0, 0, size[0] // 2, size[1]))
+    buf = io.BytesIO()
+    im.save(buf, fmt, **save)
+    return buf.getvalue()
+
+
+def test_huge_photos_are_reduced(tool):
+    exif = Image.Exif()
+    exif[274] = 6
+    r = tool("merge", [("a.jpg", huge("JPEG")), ("b.jpg", huge("JPEG", exif=exif)),
+                       ("c.png", huge("PNG", "RGBA", compress_level=1))])
+    pdf = pdf_of(r)
+    assert len(pdf.pages) == 3
+    for page in pdf.pages:
+        image = next(iter(page.get_images().values()))
+        assert int(image.Width) * int(image.Height) <= 100_000_000
+    # Bandes recollées sans décalage, transparence sur blanc, orientation appliquée.
+    for n in (0, 2):
+        x0, y0, x1, y1 = reddish(render(r.content, n))
+        assert abs((x1 - x0) - (595 - 48) * 4 / 3 / 2) < 3 and abs((y1 - y0) - (595 - 48)) < 3
+    x0, y0, x1, y1 = reddish(render(r.content, 1))
+    assert (x1 - x0) > (y1 - y0) * 1.3 and y0 < 100
+
+
+def test_huge_photo_keeps_its_page_size(tool):
+    r = tool("convert", [("a.jpg", huge("JPEG", dpi=(600, 600)))], page_mode="image")
+    pdf = pdf_of(r)
+    assert abs(float(pdf.pages[0].mediabox[2]) - 16384 * 72 / 600) < 1
+
+
 def test_convert_many_gives_zip_with_unique_names(tool):
     r = tool("convert", [("a.png", make_image()), ("a.gif", make_image("GIF"))])
     assert zipfile.ZipFile(io.BytesIO(r.content)).namelist() == ["a.pdf", "a (2).pdf"]

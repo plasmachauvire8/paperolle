@@ -6,7 +6,7 @@ import { homeView } from "./home.js";
 import { compressView, convertView, mergeView, splitView } from "./tools.js";
 import { editorView, forget, hasEdits, hasUnsaved } from "./editor.js";
 import { filesView } from "./files.js";
-import { isPdf } from "./pdf.js";
+import { isPdf, isPhoto } from "./pdf.js";
 import { privacyView } from "./privacy.js";
 
 const root = document.getElementById("app");
@@ -32,7 +32,8 @@ export function addFiles(list) {
   const before = state.files.length;
   for (const file of list) {
     if (state.files.length >= count) { toast(`${count} fichiers maximum.`, true); break; }
-    if (file.size > max * 1048576) toast(`« ${file.name} » dépasse ${max} Mo.`, true);
+    // Une photo trop lourde sera réduite à l'envoi.
+    if (file.size > max * 1048576 && !isPhoto(file)) toast(`« ${file.name} » dépasse ${max} Mo.`, true);
     else state.files.push(file);
   }
   const added = state.files.length > before;
