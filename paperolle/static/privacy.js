@@ -30,7 +30,7 @@ export function privacyView(main) {
     h("h2", "Cookie et journaux"),
     list(`Un seul cookie, nécessaire à la connexion, valable ${days} jours. Il n'est posé que si vous vous connectez.`,
       "Aucune publicité, aucun service tiers dans les pages.",
-      `Adresse IP, date, page demandée et navigateur sont journalisés pour la sécurité et le suivi du site${logs ? `, pendant ${logs} jours environ` : ""}.`,
+      `Adresse IP, date, page demandée, page de provenance et navigateur sont journalisés pour la sécurité et le suivi du site${logs ? `, pendant ${logs} jours environ` : ""}.`,
       journal && "Les actions le sont aussi : connexion, outil utilisé, nombre et taille des fichiers, durée, résultat et nom du compte. Jamais le contenu ni le nom des fichiers."),
 
     h("h2", "Vos droits"),
