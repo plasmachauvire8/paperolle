@@ -86,7 +86,7 @@ OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du ré
   un processus limité en temps et en mémoire.
 - Identités et signatures sont chiffrées en base et visibles de leur seul propriétaire dans l'application. La
   personne qui administre le serveur détient la clé : elle peut techniquement les lire.
-- Mots de passe hachés avec Argon2, essais de connexion limités, inscriptions et accès sans compte fermés par défaut.
+- Mots de passe hachés avec Argon2, mots de passe devinables refusés, essais de connexion limités, inscriptions et accès sans compte fermés par défaut.
 - Le mode vision envoie au moteur choisi l'image et le texte des pages analysées, ainsi que les libellés de l'identité,
   jamais leurs valeurs. Le jeton est chiffré en base et ne ressort pas de l'API.
 - Chacun peut supprimer son compte et tout son contenu dans « Compte ». Les sauvegardes du serveur ne sont pas

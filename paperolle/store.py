@@ -89,6 +89,22 @@ class StoreError(Exception):
     """Erreur destinée à l'utilisateur."""
 
 
+# Mots de passe courants, une fois les chiffres et la ponctuation retirés.
+_COMMON = {"", "password", "passwordpassword", "motdepasse", "monmotdepasse", "azerty", "azertyuiop", "qwerty", "qwertyuiop",
+           "qwertzuiop", "azertyazerty", "qwertyqwerty", "admin", "adminadmin", "administrateur", "administrator", "abcdefghijkl",
+           "iloveyou", "jetaime", "bonjour", "bonjourbonjour", "welcome", "bienvenue", "letmein", "changeme", "paperolle"}
+
+
+def check_strength(username: str, password: str) -> None:
+    """Refuse les mots de passe longs mais devinables. Aucune liste en ligne n'est consultée."""
+    plain, name = password.lower(), username.lower()
+    letters = "".join(c for c in plain if c.isalpha())
+    guessable = letters in _COMMON and (letters or len(set(plain)) < 8 or plain in "0123456789" * 26
+                                        or plain in "9876543210" * 26)
+    if guessable or len(set(plain)) < 5 or (len(name) > 3 and len(plain.replace(name, "")) < 6):
+        raise StoreError("Mot de passe trop facile à deviner : choisissez par exemple plusieurs mots sans rapport.")
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -151,6 +167,7 @@ class Store:
 
     def create_user(self, username: str, password: str, is_admin: bool = False, first: bool = False,
                     must_change: bool = False) -> int:
+        check_strength(username, password)
         hashed = _hasher.hash(password)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -185,11 +202,21 @@ class Store:
             _hasher.verify(row["password"] if row else _DUMMY_HASH, password)
         except (VerificationError, InvalidHashError):
             return None
-        return dict(row) if row and not row["disabled"] else None
+        if not row or row["disabled"]:
+            return None
+        if _hasher.check_needs_rehash(row["password"]):  # réglages Argon2 renforcés depuis
+            with self._db() as db:
+                db.execute("UPDATE users SET password=? WHERE id=? AND password=?",
+                           (_hasher.hash(password), row["id"], row["password"]))
+        return dict(row)
 
     def update_user(self, user_id: int, *, password: str | None = None, must_change: bool = False,
                     is_admin: bool | None = None, disabled: bool | None = None,
                     can_store: bool | None = None) -> None:
+        if password:
+            with self._db() as db:
+                row = db.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
+            check_strength(row["username"] if row else "", password)
         hashed = _hasher.hash(password) if password else None
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -246,9 +273,10 @@ class Store:
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE token_hash=?", (_token_hash(token),))
 
-    def close_sessions(self, user_id: int) -> None:
+    def close_sessions(self, user_id: int, keep: str = "") -> None:
+        """Ferme les sessions du compte, sauf celle du jeton « keep »."""
         with self._db() as db:
-            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user_id, _token_hash(keep)))
 
     # --- Fichiers conservés ------------------------------------------------
     def list_files(self, user_id: int) -> list[dict]:

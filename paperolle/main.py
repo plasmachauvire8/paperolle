@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import sys
+import threading
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -124,6 +125,10 @@ class RateLimit:
     def add(self, key: str) -> None:
         self.hits[key].append(time.monotonic())
 
+    def refund(self, key: str) -> None:
+        if self.hits.get(key):
+            self.hits[key].pop()
+
 
 class Guard:
     """En-têtes de sécurité, protection CSRF et taille maximale des envois."""
@@ -141,6 +146,8 @@ class Guard:
                 extra = {
                     "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
                     "Referrer-Policy": "no-referrer",
+                    "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
+                    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
                     "Cache-Control": "no-store" if path.startswith("/api/") else "no-cache",
                 }
                 if path not in self.indexed:
@@ -195,6 +202,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     by_ip, by_account = RateLimit(30, 900), RateLimit(8, 900)
     # Toutes adresses confondues : assez haut pour qu'un tiers ait du mal à bloquer un compte.
     by_name = RateLimit(200, 3600)
+    login_lock = threading.Lock()
     registrations, jobs = RateLimit(5, 3600), RateLimit(settings.jobs_per_hour, 3600)
     guest_jobs = RateLimit(settings.guest_jobs_per_hour, 3600)
     running: dict[str, int] = defaultdict(int)  # traitements en cours par compte ou par visiteur
@@ -284,14 +292,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if store.user_exists(username):
             # Un nom inconnu n'est pas journalisé : ce peut être un mot de passe tapé dans la mauvaise case.
             request.state.account = username
-        if by_ip.full(ip) or by_account.full(account) or by_name.full(username.lower()):
-            raise HTTPException(429, "Trop d'essais. Réessayez dans 15 minutes.")
+        limits = ((by_ip, ip), (by_account, account), (by_name, username.lower()))
+        # L'essai est compté avant la vérification, qui est lente : des essais simultanés passeraient tous sinon.
+        with login_lock:
+            if any(limit.full(key) for limit, key in limits):
+                raise HTTPException(429, "Trop d'essais. Réessayez dans 15 minutes.")
+            for limit, key in limits:
+                limit.add(key)
         user = store.check_password(username, password)
         if not user:
-            by_ip.add(ip)
-            by_account.add(account)
-            by_name.add(username.lower())
             raise HTTPException(403, "Identifiant ou mot de passe incorrect.")
+        with login_lock:
+            for limit, key in limits:
+                limit.refund(key)
         return user
 
     @app.get("/api/state")
@@ -346,6 +359,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request.state.account = (store.session_user(token) or {}).get("username", "")
         store.close_session(token)
         response.delete_cookie(cookie, path="/", secure=settings.cookie_secure, httponly=True, samesite="strict")
+        return {"ok": True}
+
+    @app.post("/api/sessions/close")
+    def close_other_sessions(request: Request, user=Depends(current_user)):
+        store.close_sessions(user["id"], keep=request.cookies.get(cookie, ""))
         return {"ok": True}
 
     @app.post("/api/password")

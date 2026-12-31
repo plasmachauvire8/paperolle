@@ -100,6 +100,48 @@ def test_login_is_rate_limited(client):
     assert codes == [403] * 8 + [429]
 
 
+def test_simultaneous_logins_do_not_bypass_the_limit(client):
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    c = TestClient(client.app, headers=HEADERS)
+    attempt = lambda i: c.post("/api/login", json={"username": "admin", "password": f"faux{i}"}).status_code
+    with c, ThreadPoolExecutor(20) as pool:
+        assert Counter(pool.map(attempt, range(20))) == {403: 8, 429: 12}
+
+
+def test_successful_logins_are_not_counted(client):
+    c = TestClient(client.app, headers=HEADERS)
+    assert {c.post("/api/login", json={"username": "admin", "password": PASSWORD}).status_code for _ in range(12)} == {200}
+
+
+def test_guessable_passwords_are_refused(client):
+    weak = ["motdepasse2026", "Password1234!", "aaaaaaaaaaaa", "123456789012", "bernadette12", "azertyuiop123"]
+    for password in weak:
+        r = client.post("/api/users", json={"username": "bernadette", "password": password})
+        assert r.status_code == 400 and "deviner" in r.json()["error"], password
+    assert client.post("/api/users", json={"username": "bernadette", "password": "74 09 31 58 26"}).status_code == 200
+    assert client.post("/api/password", json={"current": PASSWORD, "password": "motdepasse2026"}).status_code == 400
+    assert client.get("/api/identities").status_code == 200
+
+
+def test_old_password_hash_is_strengthened(client, tmp_path):
+    from argon2 import PasswordHasher
+    with sqlite3.connect(tmp_path / "data" / "paperolle.db") as db:
+        old = PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1).hash(PASSWORD)
+        db.execute("UPDATE users SET password=?", (old,))
+    login(client.app, "admin")
+    with sqlite3.connect(tmp_path / "data" / "paperolle.db") as db:
+        assert "m=65536" in db.execute("SELECT password FROM users").fetchone()[0]
+    login(client.app, "admin")
+
+
+def test_other_sessions_can_be_closed(client):
+    other = login(client.app, "admin")
+    assert client.post("/api/sessions/close").status_code == 200
+    assert other.get("/api/identities").status_code == 401
+    assert client.get("/api/identities").status_code == 200
+
+
 def test_password_hashing_is_bounded(monkeypatch):
     # Des connexions simultanées ne doivent pas épuiser la mémoire du serveur.
     import threading
@@ -230,6 +272,8 @@ def test_hourly_quota(app_factory):
 def test_pages_and_headers(client):
     r = client.get("/")
     assert r.status_code == 200 and "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert r.headers["cross-origin-opener-policy"] == r.headers["cross-origin-resource-policy"] == "same-origin"
+    assert "camera=()" in r.headers["permissions-policy"]
     assert client.get("/healthz").json() == {"ok": True}
 
 

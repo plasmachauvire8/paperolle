@@ -18,6 +18,7 @@ EVENTS = {
     ("POST", "/api/register"): "register",
     ("POST", "/api/logout"): "logout",
     ("POST", "/api/password"): "password_change",
+    ("POST", "/api/sessions/close"): "sessions_close",
     ("POST", "/api/account/delete"): "account_delete",
     ("POST", "/api/users"): "admin_user_create",
     ("PATCH", "/api/users/{user_id}"): "admin_user_change",

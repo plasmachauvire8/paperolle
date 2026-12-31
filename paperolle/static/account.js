@@ -130,7 +130,11 @@ export function accountView(main) {
   const fresh = h("input", { type: "password", autocomplete: "new-password", minLength: 12 });
   fill(main, h("h1", "Compte"),
     h("div.actions", h("span", "Connecté : ", h("strong", user.username)),
-      h("button", { onclick: guarded(async () => { await api("POST", "logout"); location.reload(); }) }, "Se déconnecter")),
+      h("button", { onclick: guarded(async () => { await api("POST", "logout"); location.reload(); }) }, "Se déconnecter"),
+      actionButton("Déconnecter les autres appareils", async () => {
+        await api("POST", "sessions/close");
+        toast("Autres sessions fermées");
+      }, "secondary")),
     h("h2", "Changer le mot de passe"),
     h("div.columns", field("Mot de passe actuel", old), field("Nouveau (12 caractères minimum)", fresh)),
     actionButton("Changer", async () => {
