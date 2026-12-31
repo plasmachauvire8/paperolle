@@ -120,7 +120,7 @@ def text_pages(settings: Settings) -> dict[str, tuple[str, str]]:
              f"Application web en français : {base}", "", "## Outils", "",
              *(f"- [{title}]({base}#{key}) : {text}." for key, title, text in TOOLS), "", "## Questions fréquentes", "",
              *(f"- {q} {a}" for q, a in _questions(settings)), "", "## Liens", "",
-             f"- [Confidentialité et mentions légales]({base}#privacy)",
+             f"- [Confidentialité et mentions légales]({base}#privacy)", f"- [Conditions d'utilisation]({base}#terms)",
              *([f"- [Code source]({settings.source_url})"] if settings.source_url else [])]
     return {"/robots.txt": ("text/plain", robots), "/sitemap.xml": ("application/xml", sitemap),
             "/llms.txt": ("text/plain", "\n".join(lines) + "\n")}
