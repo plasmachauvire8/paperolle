@@ -204,3 +204,5 @@ figure .icon { position: absolute; top: -.6rem; right: -.6rem; min-width: 0; pad
   .pair .val { grid-column: 1 / -1; grid-row: 2; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.qr { display: block; width: 13rem; border-radius: 8px; }
+.codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .4rem; }

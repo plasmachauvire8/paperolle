@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import __version__, ai, seo
+from . import __version__, ai, seo, totp
 from .config import Settings
 from .journal import Journal
 from .runner import JobError, Runner
@@ -42,6 +42,7 @@ CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'se
 class Credentials(BaseModel):
     username: str = Field(max_length=64)
     password: str = Field(max_length=256)
+    code: str = Field("", max_length=40)
 
 
 class NewAccount(BaseModel):
@@ -62,6 +63,7 @@ class UserChange(BaseModel):
     is_admin: bool | None = None
     disabled: bool | None = None
     can_store: bool | None = None
+    remove_totp: bool = False
 
 
 class PasswordChange(BaseModel):
@@ -70,6 +72,14 @@ class PasswordChange(BaseModel):
 
 
 class AccountRemoval(BaseModel):
+    password: str = Field(max_length=256)
+
+
+class TotpCode(BaseModel):
+    code: str = Field(max_length=40)
+
+
+class TotpRemoval(TotpCode):
     password: str = Field(max_length=256)
 
 
@@ -128,6 +138,10 @@ class RateLimit:
     def refund(self, key: str) -> None:
         if self.hits.get(key):
             self.hits[key].pop()
+
+
+class CodeNeeded(Exception):
+    """Mot de passe juste, code de double authentification attendu."""
 
 
 class Guard:
@@ -242,6 +256,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def store_error(_, e: StoreError):
         return JSONResponse({"error": str(e)}, 400)
 
+    @app.exception_handler(CodeNeeded)
+    async def code_needed(request: Request, _):
+        note(request, totp="required")
+        return JSONResponse({"error": "Saisissez le code de votre application d'authentification.", "totp": True}, 403)
+
     @app.exception_handler(ai.AiError)
     async def ai_error(_, e: ai.AiError):
         return JSONResponse({"error": str(e), "usage": e.usage}, 422)
@@ -286,7 +305,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             httponly=True, secure=settings.cookie_secure, samesite="strict", path="/")
         return {"ok": True}
 
-    def check_login(request: Request, username: str, password: str) -> dict:
+    def check_login(request: Request, username: str, password: str, code: str = "", second: bool = False) -> dict:
+        """second : exige aussi un code si le compte a la double authentification."""
         ip = client_key(request)
         account = f"{ip}|{username.lower()}"
         if store.user_exists(username):
@@ -302,9 +322,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = store.check_password(username, password)
         if not user:
             raise HTTPException(403, "Identifiant ou mot de passe incorrect.")
+        asked = second and store.has_totp(user["id"])
+        if asked and code and not store.use_code(user["id"], code):
+            raise HTTPException(403, "Code incorrect ou déjà utilisé.")
         with login_lock:
             for limit, key in limits:
                 limit.refund(key)
+        if asked and not code:
+            raise CodeNeeded()
         return user
 
     @app.get("/api/state")
@@ -323,7 +348,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "max_upload_mb": settings.max_upload_mb if user else guest_upload_mb, "max_files": settings.max_files,
                 "user": user and {"id": user["id"], "username": user["username"], "admin": bool(user["is_admin"]),
                                   "must_change": bool(user["must_change"]),
-                                  "can_store": bool(user["can_store"]), "has_files": bool(user["has_files"])}}
+                                  "totp": bool(user["totp"]), "can_store": bool(user["can_store"]), "has_files": bool(user["has_files"])}}
 
     @app.post("/api/setup")
     def setup(body: Setup, request: Request, response: Response):
@@ -339,7 +364,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/login")
     def login(body: Credentials, request: Request, response: Response):
-        return start_session(response, check_login(request, body.username, body.password)["id"])
+        return start_session(response, check_login(request, body.username, body.password, body.code, second=True)["id"])
 
     @app.post("/api/register")
     def register(body: NewAccount, request: Request, response: Response):
@@ -382,6 +407,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(cookie, path="/", secure=settings.cookie_secure, httponly=True, samesite="strict")
         return {"ok": True}
 
+    # --- Double authentification ---
+    @app.post("/api/totp/start")
+    def start_totp(body: AccountRemoval, request: Request, user=Depends(current_user)):
+        check_login(request, user["username"], body.password)
+        secret = store.start_totp(user["id"])
+        return {"secret": secret, "qr": totp.qr_svg(totp.address(settings.app_name, user["username"], secret))}
+
+    @app.post("/api/totp/enable")
+    def enable_totp(body: TotpCode, request: Request, user=Depends(current_user)):
+        codes = store.enable_totp(user["id"], body.code)
+        store.close_sessions(user["id"], keep=request.cookies.get(cookie, ""))
+        return {"recovery": codes}
+
+    @app.post("/api/totp/disable")
+    def disable_totp(body: TotpRemoval, request: Request, user=Depends(current_user)):
+        check_login(request, user["username"], body.password, body.code, second=True)
+        store.remove_totp(user["id"])
+        return {"ok": True}
+
     # --- Administration ---
     @app.get("/api/users")
     def users(_=Depends(admin)):
@@ -396,6 +440,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Mot de passe provisoire : la personne devra choisir le sien.
         store.update_user(user_id, password=body.password, must_change=True,
                           is_admin=body.is_admin, disabled=body.disabled, can_store=body.can_store)
+        if body.remove_totp:  # téléphone et codes de secours perdus
+            store.remove_totp(user_id)
         return {"ok": True}
 
     @app.post("/api/users/{user_id}/logout")

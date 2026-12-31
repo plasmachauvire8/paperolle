@@ -123,17 +123,19 @@ function loginView() {
   if (mode !== "login") password.minLength = 12;
   const code = h("input", { required: true, autocomplete: "off" });
   const button = h("button.primary", text);
+  const second = h("input", { autocomplete: "one-time-code", autocapitalize: "none", spellcheck: false, maxLength: 40 });
+  const secondField = h("label.field", { hidden: true }, h("span", "Code de l'application, ou code de secours"), second);
   return h("div.login", h("form", {
     onsubmit: async (e) => {
       e.preventDefault();
       if (mode !== "login" && again.value !== password.value) return toast("Les deux mots de passe sont différents.", true);
       button.disabled = true;
       try {
-        await api("POST", mode, { username: username.value.trim(), password: password.value, ...(mode === "setup" ? { code: code.value } : {}) });
+        await api("POST", mode, { username: username.value.trim(), password: password.value, ...(mode === "setup" ? { code: code.value } : second.value ? { code: second.value } : {}) });
         if (Object.hasOwn(SIGN, currentPage())) history.replaceState(null, "", "#home");
         await start();
       } catch (error) {
-        toast(error.message, true);
+        if (error.data?.totp) { secondField.hidden = false; second.required = true; second.focus(); } else { second.value = ""; toast(error.message, true); }
         button.disabled = false;
       }
     },
@@ -143,6 +145,7 @@ function loginView() {
     mode === "setup" && [h("p", "Première installation. Le code est affiché dans les journaux du serveur."), h("label.field", h("span", "Code d'installation"), code)],
     h("label.field", h("span", "Nom d'utilisateur"), username),
     h("label.field", h("span", mode === "login" ? "Mot de passe" : "Mot de passe (12 caractères minimum)"), password),
+    mode === "login" && secondField,
     mode !== "login" && h("label.field", h("span", "Mot de passe, une seconde fois"), again),
     mode === "register" && h("p.muted.small", "Notez bien ce mot de passe : aucun e-mail ne permet de le retrouver."),
     mode === "register" && legal && h("p.muted.small", "En créant un compte, vous acceptez les ", h("a", { href: "#terms" }, "conditions d'utilisation"), "."),

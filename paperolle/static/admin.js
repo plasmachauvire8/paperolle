@@ -32,7 +32,7 @@ export function adminView(main) {
   const refresh = async () => {
     // SQLite renvoie 0 ou 1 : converti, sinon « 0 && … » afficherait un zéro.
     users = (await api("GET", "users")).map((u) => ({
-      ...u, is_admin: Boolean(u.is_admin), disabled: Boolean(u.disabled), must_change: Boolean(u.must_change), can_store: Boolean(u.can_store),
+      ...u, is_admin: Boolean(u.is_admin), disabled: Boolean(u.disabled), must_change: Boolean(u.must_change), can_store: Boolean(u.can_store), totp: Boolean(u.totp),
     }));
     draw();
   };
@@ -55,7 +55,7 @@ export function adminView(main) {
   function row(user) {
     const path = `users/${user.id}`;
     const self = user.id === me.id;
-    const badges = [user.is_admin && h("span.badge", "administrateur"), user.disabled && h("span.badge.off", "désactivé"),
+    const badges = [user.is_admin && h("span.badge", "administrateur"), user.disabled && h("span.badge.off", "désactivé"), user.totp && h("span.badge", "double authentification"),
       user.must_change && !user.disabled && h("span.badge.wait", "mot de passe provisoire")];
     return h("tr",
       h("td", h("strong", user.username), self && " (vous)", " ", badges),
@@ -80,6 +80,10 @@ export function adminView(main) {
           }),
         }, "Nouveau mot de passe"),
         h("button", { onclick: act(() => api("PATCH", path, { is_admin: !user.is_admin })) }, user.is_admin ? "Retirer admin" : "Rendre admin"),
+        user.totp && h("button", {
+          onclick: act(() => (confirm(`Retirer la double authentification de « ${user.username} » ? Son mot de passe suffira. Vérifiez d'abord que la demande vient bien de cette personne.`)
+            ? api("PATCH", path, { remove_totp: true }) : false), "Double authentification retirée"),
+        }, "Retirer la double authentification"),
         user.sessions > 0 && h("button", { onclick: act(() => api("POST", `${path}/logout`), "Sessions fermées") }, "Déconnecter"),
         h("button", { onclick: act(() => api("PATCH", path, { disabled: !user.disabled })) }, user.disabled ? "Réactiver" : "Désactiver"),
         h("button.danger", {

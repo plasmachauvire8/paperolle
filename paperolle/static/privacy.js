@@ -32,6 +32,7 @@ export function privacyView(main) {
       "Identités, signatures, jeton du moteur IA et fichiers conservés : chiffrés sur le serveur (AES), et accessibles dans l'application au seul compte qui les a enregistrés. Ce n'est pas un chiffrement de bout en bout.",
       "Nom d'utilisateur, dates, taille des fichiers conservés et droits du compte : non chiffrés dans la base.",
       "Mot de passe : empreinte Argon2, jamais le mot de passe lui-même. Les essais de connexion sont limités.",
+      "Double authentification facultative, dans « Compte ». Son secret est chiffré, les codes de secours sont gardés sous forme d'empreintes.",
       "Session : jeton aléatoire, inaccessible aux scripts de la page. Changer de mot de passe ferme les autres sessions.",
       "Documents envoyés à un outil : traités en clair dans un espace temporaire, par un service séparé des comptes."),
     h("p", "Aucun système n'est infaillible. En cas de violation de données présentant un risque, la CNIL est prévenue dans les 72 heures et l'information est publiée sur ce site, puisqu'aucune adresse e-mail n'est demandée.",
@@ -67,6 +68,7 @@ export function termsView(main) {
     h("h2", "Compte et mot de passe"),
     list("Choisissez un mot de passe propre à ce site et ne le communiquez pas : les actions faites avec votre compte sont présumées les vôtres, sauf preuve contraire.",
       "Aucune adresse e-mail n'est demandée : un mot de passe perdu ne peut pas être récupéré par vous-même.",
+      "La double authentification est facultative et conseillée si vous enregistrez un IBAN ou une signature. Gardez les codes de secours à part : sans eux ni téléphone, seul l'administrateur peut rouvrir le compte.",
       "Sur un ordinateur partagé, déconnectez-vous. En cas de doute, changez de mot de passe : les autres sessions sont fermées.",
       "L'identité du titulaire d'un compte n'est pas vérifiée."),
 

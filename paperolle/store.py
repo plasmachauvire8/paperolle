@@ -19,7 +19,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from cryptography.fernet import Fernet
 
-from . import files
+from . import files, totp
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS images (
 );
 CREATE TABLE IF NOT EXISTS engines (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS totp (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0,
   data BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -187,6 +192,7 @@ class Store:
                 "SELECT id, username, is_admin, disabled, created_at, last_login, must_change, can_store, "
                 "(SELECT COALESCE(SUM(size), 0) FROM files WHERE user_id=users.id) AS stored, "
                 "(SELECT COUNT(*) FROM sessions WHERE user_id=users.id AND expires_at>?) AS sessions, "
+                "EXISTS(SELECT 1 FROM totp WHERE user_id=users.id AND enabled=1) AS totp, "
                 "(SELECT COUNT(*) FROM identities WHERE user_id=users.id) AS identities "
                 "FROM users ORDER BY username COLLATE NOCASE", (int(time.time()),))
             return [dict(r) for r in rows]
@@ -263,6 +269,7 @@ class Store:
         with self._db() as db:
             row = db.execute(
                 "SELECT u.id, u.username, u.is_admin, u.must_change, u.can_store, "
+                "EXISTS(SELECT 1 FROM totp WHERE user_id=u.id AND enabled=1) AS totp, "
                 "EXISTS(SELECT 1 FROM files WHERE user_id=u.id) AS has_files FROM sessions s JOIN users u ON u.id=s.user_id "
                 "WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0",
                 (_token_hash(token), int(time.time())),
@@ -277,6 +284,60 @@ class Store:
         """Ferme les sessions du compte, sauf celle du jeton « keep »."""
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user_id, _token_hash(keep)))
+
+    # --- Double authentification --------------------------------------------
+    def has_totp(self, user_id: int) -> bool:
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM totp WHERE user_id=? AND enabled=1", (user_id,)).fetchone() is not None
+
+    def start_totp(self, user_id: int) -> str:
+        """Prépare un secret, sans effet tant qu'un premier code ne l'a pas confirmé."""
+        secret = totp.new_secret()
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM totp WHERE user_id=? AND enabled=1", (user_id,)).fetchone():
+                raise StoreError("La double authentification est déjà active.")
+            db.execute("INSERT OR REPLACE INTO totp VALUES (?,0,?)",
+                       (user_id, self._seal({"secret": secret, "last": 0, "recovery": []})))
+        return secret
+
+    def enable_totp(self, user_id: int, code: str) -> list[str]:
+        """Codes de secours, montrés une seule fois."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM totp WHERE user_id=? AND enabled=0", (user_id,)).fetchone()
+            if not row:
+                raise StoreError("Recommencez l'activation.")
+            data = self._unseal(row["data"])
+            step = totp.matching_step(data["secret"], code, data["last"])
+            if step is None:
+                raise StoreError("Code incorrect. Vérifiez l'heure de votre téléphone.")
+            codes = totp.recovery_codes()
+            data |= {"last": step, "recovery": [totp.recovery_hash(c) for c in codes]}
+            db.execute("UPDATE totp SET enabled=1, data=? WHERE user_id=?", (self._seal(data), user_id))
+        return codes
+
+    def use_code(self, user_id: int, code: str) -> bool:
+        """Vérifie un code de l'application ou de secours, qui ne pourra plus resservir."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM totp WHERE user_id=? AND enabled=1", (user_id,)).fetchone()
+            if not row:
+                return False
+            data, recovery = self._unseal(row["data"]), totp.recovery_hash(code)
+            step = totp.matching_step(data["secret"], code, data["last"])
+            if step is not None:
+                data["last"] = step
+            elif recovery in data["recovery"]:
+                data["recovery"].remove(recovery)
+            else:
+                return False
+            db.execute("UPDATE totp SET data=? WHERE user_id=?", (self._seal(data), user_id))
+        return True
+
+    def remove_totp(self, user_id: int) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM totp WHERE user_id=?", (user_id,))
 
     # --- Fichiers conservés ------------------------------------------------
     def list_files(self, user_id: int) -> list[dict]:

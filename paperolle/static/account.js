@@ -1,6 +1,6 @@
 // Identités et mot de passe.
 import { actionButton, api, field, fill, h, toast } from "./ui.js";
-import { state } from "./app.js";
+import { start, state } from "./app.js";
 import { enginePanel } from "./engine.js";
 import { PRESETS, topicOf } from "./identity.js";
 
@@ -142,8 +142,46 @@ export function accountView(main) {
       old.value = fresh.value = "";
       toast("Mot de passe changé, autres sessions fermées");
     }),
+    totpPanel(),
     enginePanel(),
     removalPanel());
+}
+
+/** Double authentification : un code du téléphone est demandé en plus du mot de passe. */
+function totpPanel() {
+  const password = h("input", { type: "password", autocomplete: "current-password" });
+  const code = h("input", { autocomplete: "one-time-code", autocapitalize: "none", spellcheck: false, maxLength: 40 });
+  const steps = h("div");
+  if (state.server.user.totp) {
+    fill(steps, h("p.muted", "Active : un code est demandé à chaque connexion."),
+      h("div.columns", field("Mot de passe", password), field("Code de l'application, ou code de secours", code)),
+      actionButton("Désactiver", async () => {
+        await api("POST", "totp/disable", { password: password.value, code: code.value });
+        toast("Double authentification désactivée");
+        await start();
+      }, "danger"));
+  } else {
+    fill(steps, h("p.muted", "Protège vos identités et signatures même si votre mot de passe est volé. Il faut une application d'authentification sur votre téléphone."),
+      h("div.columns", field("Mot de passe", password)),
+      actionButton("Activer", async () => {
+        const { secret, qr } = await api("POST", "totp/start", { password: password.value });
+        steps.replaceChildren(h("p", "Scannez ce code avec votre application, puis saisissez le nombre à six chiffres qu'elle affiche."),
+          h("img.qr", { src: `data:image/svg+xml,${encodeURIComponent(qr)}`, alt: "QR code de la double authentification" }),
+          h("p.muted.small.secret", "Ou saisissez cette clé : ", h("code", secret)),
+          h("div.columns", field("Code à six chiffres", code)),
+          actionButton("Confirmer", async () => {
+            const { recovery } = await api("POST", "totp/enable", { code: code.value });
+            steps.replaceChildren(h("div.notice.secret",
+              h("p", h("strong", "Notez ces codes de secours maintenant : ils ne seront plus affichés.")),
+              h("p", "Chacun remplace une fois le téléphone. Sans téléphone ni code de secours, seul l'administrateur peut rouvrir votre compte."),
+              h("p.codes", recovery.map((r) => h("code", r))),
+              h("div.actions",
+                h("button", { onclick: guarded(async () => { await navigator.clipboard.writeText(recovery.join("\n")); toast("Copié"); }) }, "Copier"),
+                h("button", { onclick: guarded(start) }, "C'est noté"))));
+          }));
+      }));
+  }
+  return h("section", h("h2", "Double authentification"), steps);
 }
 
 /** Suppression du compte par son propriétaire, confirmée par le mot de passe. */

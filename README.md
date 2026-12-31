@@ -57,6 +57,19 @@ et des limites (`MAX_UPLOAD_MB`, `JOBS_PER_HOUR`…) adaptées à la machine.
 `EVENT_LOG` écrit une ligne JSON par action (connexion, outil, analyse IA, administration…) : date, adresse IP, compte,
 navigateur, outil, tailles, durée et résultat. Ni contenu ni nom de fichier. Rien n'est écrit par défaut.
 
+### Téléphone et codes de secours perdus
+
+« Administration » retire la double authentification d'un compte. Si c'est celui du seul administrateur :
+
+```sh
+docker compose exec app python -c "import sqlite3; d = sqlite3.connect('/data/paperolle.db'); d.execute('DELETE FROM totp WHERE user_id=(SELECT id FROM users WHERE username=?)', ('admin',)); d.commit()"
+```
+
+### Fichiers temporaires du proxy
+
+nginx peut écrire en clair sur le disque, le temps d'une requête, les envois et les résultats volumineux. Pour l'éviter :
+`client_body_temp_path` vers un dossier en mémoire (tmpfs) et `proxy_max_temp_file_size 0`.
+
 ### Sauvegarde
 
 Le volume `data` contient la base (`paperolle.db`), les fichiers conservés (`files/`) et, si `SECRET_KEY` est vide, la clé `secret.key`. Sans la clé,
@@ -86,7 +99,8 @@ OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du ré
   un processus limité en temps et en mémoire.
 - Identités et signatures sont chiffrées en base et visibles de leur seul propriétaire dans l'application. La
   personne qui administre le serveur détient la clé : elle peut techniquement les lire.
-- Mots de passe hachés avec Argon2, mots de passe devinables refusés, essais de connexion limités, inscriptions et accès sans compte fermés par défaut.
+- Mots de passe hachés avec Argon2, mots de passe devinables refusés, double authentification
+  facultative (application d'authentification et codes de secours), essais de connexion limités, inscriptions et accès sans compte fermés par défaut.
 - Le mode vision envoie au moteur choisi l'image et le texte des pages analysées, ainsi que les libellés de l'identité,
   jamais leurs valeurs. Le jeton est chiffré en base et ne ressort pas de l'API.
 - Chacun peut supprimer son compte et tout son contenu dans « Compte ». Les sauvegardes du serveur ne sont pas
@@ -111,6 +125,7 @@ bureautiques demandent LibreOffice ; leurs tests sont ignorés s'il est absent.
 |---|---|
 | `paperolle/main.py` | API web, sessions, protections |
 | `paperolle/store.py` | Base SQLite, chiffrement |
+| `paperolle/totp.py` | Double authentification |
 | `paperolle/files.py` | Chiffrement des fichiers conservés |
 | `paperolle/runner.py`, `worker.py` | Lancement isolé des tâches |
 | `paperolle/jobs.py` | Opérations sur les fichiers |
