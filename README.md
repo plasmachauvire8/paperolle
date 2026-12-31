@@ -98,7 +98,12 @@ OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du ré
 - Les fichiers sont traités dans un conteneur sans réseau, sans accès aux comptes ni aux identités, chaque tâche dans
   un processus limité en temps et en mémoire.
 - Identités et signatures sont chiffrées en base et visibles de leur seul propriétaire dans l'application. La
-  personne qui administre le serveur détient la clé : elle peut techniquement les lire.
+  personne qui administre le serveur détient la clé : elle peut techniquement les lire, sauf si le compte a un coffre.
+- **Coffre**, facultatif, proposé à la connexion : le navigateur chiffre identités, signatures et fichiers conservés avant
+  l'envoi. Mot de passe → PBKDF2 (un million de tours) → une preuve, seule envoyée au serveur, et un verrou qui protège la
+  clé du coffre. Une clé de récupération la protège aussi ; les deux perdus, les données le sont. L'administrateur ne peut
+  pas réinitialiser le mot de passe d'un tel compte. Non couverts : le jeton IA, les documents pendant leur traitement, un
+  serveur piraté qui enverrait une page modifiée. HTTPS nécessaire.
 - Mots de passe hachés avec Argon2, mots de passe devinables refusés, double authentification
   facultative (application d'authentification et codes de secours), essais de connexion limités, inscriptions et accès sans compte fermés par défaut.
 - Le mode vision envoie au moteur choisi l'image et le texte des pages analysées, ainsi que les libellés de l'identité,
@@ -125,6 +130,7 @@ bureautiques demandent LibreOffice ; leurs tests sont ignorés s'il est absent.
 |---|---|
 | `paperolle/main.py` | API web, sessions, protections |
 | `paperolle/store.py` | Base SQLite, chiffrement |
+| `paperolle/static/vault.js` | Coffre : chiffrement dans le navigateur |
 | `paperolle/totp.py` | Double authentification |
 | `paperolle/files.py` | Chiffrement des fichiers conservés |
 | `paperolle/runner.py`, `worker.py` | Lancement isolé des tâches |

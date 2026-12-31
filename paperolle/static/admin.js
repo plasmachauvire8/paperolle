@@ -32,7 +32,7 @@ export function adminView(main) {
   const refresh = async () => {
     // SQLite renvoie 0 ou 1 : converti, sinon « 0 && … » afficherait un zéro.
     users = (await api("GET", "users")).map((u) => ({
-      ...u, is_admin: Boolean(u.is_admin), disabled: Boolean(u.disabled), must_change: Boolean(u.must_change), can_store: Boolean(u.can_store), totp: Boolean(u.totp),
+      ...u, is_admin: Boolean(u.is_admin), disabled: Boolean(u.disabled), must_change: Boolean(u.must_change), can_store: Boolean(u.can_store), totp: Boolean(u.totp), vault: Boolean(u.vault),
     }));
     draw();
   };
@@ -55,7 +55,7 @@ export function adminView(main) {
   function row(user) {
     const path = `users/${user.id}`;
     const self = user.id === me.id;
-    const badges = [user.is_admin && h("span.badge", "administrateur"), user.disabled && h("span.badge.off", "désactivé"), user.totp && h("span.badge", "double authentification"),
+    const badges = [user.is_admin && h("span.badge", "administrateur"), user.disabled && h("span.badge.off", "désactivé"), user.totp && h("span.badge", "double authentification"), user.vault && h("span.badge", "coffre"),
       user.must_change && !user.disabled && h("span.badge.wait", "mot de passe provisoire")];
     return h("tr",
       h("td", h("strong", user.username), self && " (vous)", " ", badges),
@@ -71,7 +71,8 @@ export function adminView(main) {
         }, user.can_store ? "Ajout de fichiers arrêté, fichiers existants gardés" : "Stockage des fichiers autorisé"),
       }, user.can_store ? "Retirer le stockage" : "Autoriser le stockage"),
       self ? h("a", { href: "#account" }, "Mon compte") : [
-        h("button", {
+        // Le mot de passe d'un coffre en est la clé : seul son propriétaire peut le changer.
+        !user.vault && h("button", {
           onclick: act(async () => {
             if (!confirm(`Remplacer le mot de passe de « ${user.username} » et fermer ses sessions ?`)) return false;
             const password = temporaryPassword();

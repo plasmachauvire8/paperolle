@@ -1,8 +1,9 @@
 // Espace personnel : fichiers conservés sur le serveur, pour les comptes autorisés.
-import { actionButton, api, fill, h, size, toast } from "./ui.js";
+import { actionButton, api, download, fill, h, size, toast } from "./ui.js";
 import { guarded } from "./account.js";
 import { addFiles, activate, state } from "./app.js";
 import { hasUnsaved } from "./editor.js";
+import { fetchFile as readFile, keepFile, listFiles } from "./vault.js";
 
 const origins = new WeakMap(); // fichier ouvert → son numéro dans l'espace personnel
 
@@ -10,7 +11,7 @@ export const canStore = () => Boolean(state.server.user?.can_store);
 
 export async function keep(file) {
   if (origins.has(file)) return toast(`« ${file.name} » est déjà dans vos fichiers`);
-  const { id } = await api("POST", "files", file, { "X-Name": encodeURIComponent(file.name) });
+  const { id } = await keepFile(state.server.user, file);
   origins.set(file, id);
   state.server.user.has_files = true;
   toast(`« ${file.name} » conservé dans « Mes fichiers »`);
@@ -19,9 +20,7 @@ export async function keep(file) {
 export const keepButton = (file) => canStore() && actionButton("Conserver", () => keep(file), "secondary");
 
 async function fetchFile(entry) {
-  const response = await fetch(`/api/files/${entry.id}`);
-  if (!response.ok) throw new Error("Fichier introuvable.");
-  const file = new File([await response.blob()], entry.name, { type: entry.type });
+  const file = await readFile(entry);
   origins.set(file, entry.id);
   return file;
 }
@@ -30,9 +29,9 @@ export function filesView(main) {
   const list = h("div");
   const usage = h("p.muted");
   const refresh = async () => {
-    const { files, quota } = await api("GET", "files");
+    const { files, quota } = await listFiles();
     const used = files.reduce((sum, f) => sum + f.size, 0);
-    usage.textContent = `${size(used)} utilisés sur ${size(quota)}. Fichiers chiffrés sur le serveur.`;
+    usage.textContent = `${size(used)} utilisés sur ${size(quota)}. Fichiers chiffrés ${state.server.user.vault ? "dans votre navigateur" : "sur le serveur"}.`;
     list.replaceChildren(files.length ? h("div.rows", files.map(row)) : h("p.notice", "Aucun fichier conservé pour l'instant."));
   };
   const row = (entry) => h("div.row",
@@ -46,7 +45,7 @@ export function filesView(main) {
         if (addFiles([file])) activate(file);
       }
     }, "secondary"),
-    h("a.button", { href: `/api/files/${entry.id}`, download: entry.name }, "Télécharger"),
+    actionButton("Télécharger", async () => download(await readFile(entry)), "secondary"),
     h("button.danger", {
       onclick: guarded(async () => {
         if (!confirm(`Supprimer définitivement « ${entry.name} » ?`)) return;

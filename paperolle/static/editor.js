@@ -10,6 +10,7 @@ import { canStore, keep } from "./files.js";
 import { dropZone, offerConversion } from "./tools.js";
 import { drawInitials, initialsOf, valueFor } from "./identity.js";
 import { findZones } from "./vision.js";
+import { imageBlob, listIdentities, picture } from "./vault.js";
 
 const FONTS = { sans: "Sans", bold: "Sans gras", serif: "Serif", mono: "Machine à écrire", hand: "Manuscrit" };
 const documents = new WeakMap(); // fichier → modifications en cours
@@ -640,14 +641,12 @@ function mount(main, doc, signal) {
 
   // --- Identités ---
   async function loadImage(image) {
-    const response = await fetch(`/api/images/${image.id}`);
-    if (!response.ok) throw new Error("Image introuvable.");
-    return addAsset(await response.blob());
+    return addAsset(await imageBlob(image));
   }
 
   async function drawVault() {
     if (!state.server.user) return vault.replaceChildren(...invite("Avec un compte, vos coordonnées et votre signature s'insèrent d'un clic."));
-    const list = await api("GET", "identities");
+    const list = await listIdentities();
     if (!signal.aborted) showVault(list);
   }
 
@@ -679,7 +678,7 @@ function mount(main, doc, signal) {
         onclick: async () => {
           try { insertImage(await loadImage(image)); } catch (e) { toast(e.message, true); }
         },
-      }, h("img", { src: `/api/images/${image.id}`, alt: image.name }))), initials),
+      }, picture(image, image.name))), initials),
       h("div.chips", filled.map((f) => h("button", { title: f.value, onclick: () => insertText(f.value) }, f.label)),
         filled.length > 1 && h("button", { onclick: () => insertText(filled.map((f) => f.value).join("\n")) }, "Tout")));
   }

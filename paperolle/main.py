@@ -2,6 +2,8 @@
 
 Le résultat d'une tâche est supprimé dès qu'il est envoyé. Seuls les comptes autorisés peuvent conserver des fichiers.
 """
+import base64
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -69,6 +71,58 @@ class UserChange(BaseModel):
 class PasswordChange(BaseModel):
     current: str = Field(max_length=256)
     password: str = Field(min_length=12, max_length=256)
+
+
+# Bloc chiffré par le navigateur, en base64 pour adresses web.
+def _block(limit: int):
+    return Annotated[str, Field(min_length=1, max_length=limit, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
+Proof = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")]  # 32 octets
+
+
+class VaultKey(BaseModel):
+    """Clé du coffre verrouillée par le mot de passe, et de quoi recalculer ce verrou."""
+    salt: _block(64)
+    iterations: int = Field(ge=600_000, le=10_000_000)
+    key: _block(200)
+
+
+class VaultPassword(VaultKey):
+    current: str = Field(max_length=256)
+    proof: Proof
+
+
+class VaultRecovery(BaseModel):
+    current: str = Field(max_length=256)
+    recovery_key: _block(200)
+    recovery_proof: Proof
+
+
+class NewVault(VaultPassword, VaultRecovery):
+    pass
+
+
+class Username(BaseModel):
+    username: str = Field(max_length=64)
+
+
+class RecoveryStart(Username):
+    recovery_proof: Proof
+
+
+class RecoveryEnd(RecoveryStart, VaultKey):
+    proof: Proof
+    code: str = Field("", max_length=40)
+
+
+class SealedIdentity(BaseModel):
+    vault: _block(150_000)
+
+
+class SealedImage(BaseModel):
+    name: _block(1000)
+    data: _block(12 * 1024 * 1024)
 
 
 class AccountRemoval(BaseModel):
@@ -178,7 +232,7 @@ class Guard:
         # Un formulaire d'un autre site ne peut pas poser cet en-tête : protection CSRF.
         if scope["method"] not in ("GET", "HEAD") and headers.get(b"x-requested-with") != b"paperolle":
             return await refuse(403, "Requête refusée.")
-        big = path.startswith("/api/tools/") or path.endswith("/images") or path == "/api/files"
+        big = path.startswith(("/api/tools/", "/api/vault/images/")) or path.endswith("/images") or path == "/api/files"
         limit = self.upload + 5 * 1024 * 1024 if big else 256 * 1024
         if path == "/api/ai/page":
             limit = 12 * 1024 * 1024
@@ -305,7 +359,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             httponly=True, secure=settings.cookie_secure, samesite="strict", path="/")
         return {"ok": True}
 
-    def check_login(request: Request, username: str, password: str, code: str = "", second: bool = False) -> dict:
+    def check_login(request: Request, username: str, password: str, code: str = "", second: bool = False,
+                    check=store.check_password) -> dict:
         """second : exige aussi un code si le compte a la double authentification."""
         ip = client_key(request)
         account = f"{ip}|{username.lower()}"
@@ -319,7 +374,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(429, "Trop d'essais. Réessayez dans 15 minutes.")
             for limit, key in limits:
                 limit.add(key)
-        user = store.check_password(username, password)
+        user = check(username, password)
         if not user:
             raise HTTPException(403, "Identifiant ou mot de passe incorrect.")
         asked = second and store.has_totp(user["id"])
@@ -330,6 +385,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 limit.refund(key)
         if asked and not code:
             raise CodeNeeded()
+        return user
+
+    def check_recovery(username: str, proof: str) -> dict | None:
+        found = store.find_vault(username)
+        hashed = hashlib.sha256(proof.encode()).hexdigest()
+        if found and hmac.compare_digest(found[1]["recovery_hash"], hashed):
+            return {"id": found[0], "vault": found[1]}
+        return None
+
+    def vault_user(user: dict = Depends(current_user)) -> dict:
+        if not user["vault"]:
+            raise HTTPException(400, "Ce compte n'a pas de coffre.")
+        return user
+
+    def plain_user(user: dict = Depends(current_user)) -> dict:
+        # Un onglet ouvert avant l'activation ne doit pas renvoyer de contenu lisible.
+        if user["vault"]:
+            raise HTTPException(400, "Votre coffre est actif : rechargez la page.")
         return user
 
     @app.get("/api/state")
@@ -348,7 +421,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "max_upload_mb": settings.max_upload_mb if user else guest_upload_mb, "max_files": settings.max_files,
                 "user": user and {"id": user["id"], "username": user["username"], "admin": bool(user["is_admin"]),
                                   "must_change": bool(user["must_change"]),
-                                  "totp": bool(user["totp"]), "can_store": bool(user["can_store"]), "has_files": bool(user["has_files"])}}
+                                  "totp": bool(user["totp"]), "vault": bool(user["vault"]),
+                                  "vault_complete": bool(user["vault_complete"]), "can_store": bool(user["can_store"]), "has_files": bool(user["has_files"])}}
 
     @app.post("/api/setup")
     def setup(body: Setup, request: Request, response: Response):
@@ -365,6 +439,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/login")
     def login(body: Credentials, request: Request, response: Response):
         return start_session(response, check_login(request, body.username, body.password, body.code, second=True)["id"])
+
+    @app.post("/api/login/params")
+    def login_params(body: Username):
+        """De quoi calculer la preuve d'un compte avec coffre. Révèle qu'il existe, comme le fait déjà l'inscription."""
+        found = store.find_vault(body.username)
+        return {"vault": bool(found), **({k: found[1][k] for k in ("salt", "iterations")} if found else {})}
 
     @app.post("/api/register")
     def register(body: NewAccount, request: Request, response: Response):
@@ -389,6 +469,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/sessions/close")
     def close_other_sessions(request: Request, user=Depends(current_user)):
         store.close_sessions(user["id"], keep=request.cookies.get(cookie, ""))
+        return {"ok": True}
+
+    # --- Coffre ---
+    @app.get("/api/vault")
+    def get_vault(user=Depends(vault_user)):
+        return {k: v for k, v in store.get_vault(user["id"]).items() if k in ("salt", "iterations", "key")}
+
+    @app.post("/api/vault")
+    def create_vault(body: NewVault, request: Request, response: Response, user=Depends(plain_user)):
+        check_login(request, user["username"], body.current)
+        store.create_vault(user["id"], body.proof, {
+            **body.model_dump(include={"salt", "iterations", "key", "recovery_key"}),
+            "recovery_hash": hashlib.sha256(body.recovery_proof.encode()).hexdigest()})
+        return start_session(response, user["id"])
+
+    @app.post("/api/vault/complete")
+    def complete_vault(user=Depends(vault_user)):
+        store.complete_vault(user["id"])
+        return {"ok": True}
+
+    @app.post("/api/vault/password")
+    def change_vault_password(body: VaultPassword, request: Request, response: Response, user=Depends(vault_user)):
+        check_login(request, user["username"], body.current)
+        store.change_vault(user["id"], body.model_dump(include={"salt", "iterations", "key"}), body.proof)
+        return start_session(response, user["id"])
+
+    @app.post("/api/vault/recovery")
+    def change_recovery(body: VaultRecovery, request: Request, user=Depends(vault_user)):
+        check_login(request, user["username"], body.current)
+        store.change_vault(user["id"], {"recovery_key": body.recovery_key,
+                                        "recovery_hash": hashlib.sha256(body.recovery_proof.encode()).hexdigest()})
+        return {"ok": True}
+
+    @app.post("/api/recover/start")
+    def start_recovery(body: RecoveryStart, request: Request):
+        found = check_login(request, body.username, body.recovery_proof, check=check_recovery)
+        return {"recovery_key": found["vault"]["recovery_key"]}
+
+    @app.post("/api/recover/finish")
+    def finish_recovery(body: RecoveryEnd, request: Request, response: Response):
+        found = check_login(request, body.username, body.recovery_proof, body.code, second=True, check=check_recovery)
+        store.change_vault(found["id"], body.model_dump(include={"salt", "iterations", "key"}), body.proof)
+        return start_session(response, found["id"])
+
+    @app.post("/api/vault/identities")
+    def add_sealed_identity(body: SealedIdentity, user=Depends(vault_user)):
+        return {"id": store.save_identity(user["id"], body.model_dump())}
+
+    @app.put("/api/vault/identities/{identity_id}")
+    def change_sealed_identity(identity_id: int, body: SealedIdentity, user=Depends(vault_user)):
+        return {"id": store.save_identity(user["id"], body.model_dump(), identity_id)}
+
+    def unpack(block: str) -> bytes:
+        try:
+            return base64.urlsafe_b64decode(block + "=" * (-len(block) % 4))
+        except ValueError:
+            raise HTTPException(422, "Données invalides.") from None
+
+    @app.post("/api/vault/identities/{identity_id}/images")
+    def add_sealed_image(identity_id: int, body: SealedImage, user=Depends(vault_user)):
+        return {"id": store.add_image(user["id"], identity_id, {"vault": body.name}, unpack(body.data))}
+
+    @app.put("/api/vault/images/{image_id}")
+    def change_sealed_image(image_id: int, body: SealedImage, user=Depends(vault_user)):
+        store.seal_image(user["id"], image_id, {"vault": body.name}, unpack(body.data))
         return {"ok": True}
 
     @app.post("/api/password")
@@ -460,11 +605,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return store.list_identities(user["id"])
 
     @app.post("/api/identities")
-    def add_identity(body: Identity, user=Depends(current_user)):
+    def add_identity(body: Identity, user=Depends(plain_user)):
         return {"id": store.save_identity(user["id"], body.model_dump())}
 
     @app.put("/api/identities/{identity_id}")
-    def change_identity(identity_id: int, body: Identity, user=Depends(current_user)):
+    def change_identity(identity_id: int, body: Identity, user=Depends(plain_user)):
         return {"id": store.save_identity(user["id"], body.model_dump(), identity_id)}
 
     @app.delete("/api/identities/{identity_id}")
@@ -473,7 +618,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/identities/{identity_id}/images")
-    async def add_image(identity_id: int, request: Request, user=Depends(current_user)):
+    async def add_image(identity_id: int, request: Request, user=Depends(plain_user)):
         if not await run_in_threadpool(store.owns_identity, user["id"], identity_id):
             raise HTTPException(404, "Identité introuvable.")
         response = await run_job("image", request, user, max_files=1)
@@ -503,8 +648,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"files": store.list_files(user["id"]), "quota": store.quota, "can_store": bool(user["can_store"])}
 
     @app.post("/api/files")
-    async def keep_file(request: Request, user=Depends(current_user)):
-        if not user["can_store"]:
+    async def keep_file(request: Request, replaces: int | None = None, user=Depends(current_user)):
+        sealed = request.headers.get("x-vault", "")
+        if bool(sealed) != bool(user["vault"]):
+            raise HTTPException(400, "Rechargez la page.")
+        if sealed and not re.fullmatch(r"[A-Za-z0-9_-]{1,2000}", sealed):
+            raise HTTPException(422, "Données invalides.")
+        # Convertir un fichier déjà conservé reste permis après le retrait de l'autorisation.
+        if not user["can_store"] and not (sealed and replaces is not None):
             raise HTTPException(403, "Votre compte n'est pas autorisé à conserver des fichiers.")
         name = re.sub(r"[\x00-\x1f\x7f/\\\\]", "", unquote(request.headers.get("x-name", ""))).strip()[:200] or "document"
         media = request.headers.get("content-type", "")[:100]
@@ -516,7 +667,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await run_in_threadpool(writer.write, chunk)
             if not writer.size:
                 raise HTTPException(422, "Fichier vide.")
-            return {"id": await run_in_threadpool(store.keep_file, user["id"], name, media, writer)}
+            return {"id": await run_in_threadpool(store.keep_file, user["id"],
+                                                  {"vault": sealed} if sealed else {"name": name, "type": media},
+                                                  writer, replaces)}
         except BaseException:
             writer.abort()
             raise

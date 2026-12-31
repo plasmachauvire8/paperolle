@@ -2,6 +2,8 @@
 
 Les identités et les images sont chiffrées (Fernet) avec une clé stockée hors de la base :
 une copie de la base seule ne révèle ni coordonnées ni signatures.
+Un compte avec coffre va plus loin : son navigateur chiffre tout avant l'envoi, avec une clé que le serveur n'a jamais.
+Ces contenus sont rangés sous la forme {"vault": bloc opaque}.
 """
 import base64
 import hashlib
@@ -56,6 +58,11 @@ CREATE TABLE IF NOT EXISTS engines (
 CREATE TABLE IF NOT EXISTS totp (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   enabled INTEGER NOT NULL DEFAULT 0,
+  data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS vaults (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  complete INTEGER NOT NULL DEFAULT 0,
   data BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -193,6 +200,7 @@ class Store:
                 "(SELECT COALESCE(SUM(size), 0) FROM files WHERE user_id=users.id) AS stored, "
                 "(SELECT COUNT(*) FROM sessions WHERE user_id=users.id AND expires_at>?) AS sessions, "
                 "EXISTS(SELECT 1 FROM totp WHERE user_id=users.id AND enabled=1) AS totp, "
+                "EXISTS(SELECT 1 FROM vaults WHERE user_id=users.id) AS vault, "
                 "(SELECT COUNT(*) FROM identities WHERE user_id=users.id) AS identities "
                 "FROM users ORDER BY username COLLATE NOCASE", (int(time.time()),))
             return [dict(r) for r in rows]
@@ -228,6 +236,9 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone():
                 raise StoreError("Compte introuvable.")
+            if hashed and db.execute("SELECT 1 FROM vaults WHERE user_id=?", (user_id,)).fetchone():
+                raise StoreError("Ce compte a un coffre : seul son propriétaire peut changer le mot de passe, "
+                                 "au besoin avec sa clé de récupération.")
             if hashed:
                 db.execute("UPDATE users SET password=?, must_change=? WHERE id=?", (hashed, int(must_change), user_id))
             if is_admin is not None:
@@ -270,6 +281,8 @@ class Store:
             row = db.execute(
                 "SELECT u.id, u.username, u.is_admin, u.must_change, u.can_store, "
                 "EXISTS(SELECT 1 FROM totp WHERE user_id=u.id AND enabled=1) AS totp, "
+                "EXISTS(SELECT 1 FROM vaults WHERE user_id=u.id) AS vault, "
+                "EXISTS(SELECT 1 FROM vaults WHERE user_id=u.id AND complete=1) AS vault_complete, "
                 "EXISTS(SELECT 1 FROM files WHERE user_id=u.id) AS has_files FROM sessions s JOIN users u ON u.id=s.user_id "
                 "WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0",
                 (_token_hash(token), int(time.time())),
@@ -339,6 +352,59 @@ class Store:
         with self._db() as db:
             db.execute("DELETE FROM totp WHERE user_id=?", (user_id,))
 
+    # --- Coffre -------------------------------------------------------------
+    # data : salt et iterations (dérivation du mot de passe), key et recovery_key (clé du coffre, verrouillée par le mot
+    # de passe et par la clé de récupération), recovery_hash (empreinte de la preuve de récupération).
+    def get_vault(self, user_id: int) -> dict | None:
+        with self._db() as db:
+            row = db.execute("SELECT data FROM vaults WHERE user_id=?", (user_id,)).fetchone()
+        return self._unseal(row["data"]) if row else None
+
+    def find_vault(self, username: str) -> tuple[int, dict] | None:
+        with self._db() as db:
+            row = db.execute("SELECT v.user_id, v.data FROM vaults v JOIN users u ON u.id=v.user_id "
+                             "WHERE u.username=? AND u.disabled=0", (username,)).fetchone()
+        return (row["user_id"], self._unseal(row["data"])) if row else None
+
+    def create_vault(self, user_id: int, proof: str, data: dict) -> None:
+        """Le mot de passe est remplacé par la preuve calculée dans le navigateur : le serveur ne le reçoit plus."""
+        hashed = _hasher.hash(proof)
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM vaults WHERE user_id=?", (user_id,)).fetchone():
+                raise StoreError("Le coffre est déjà actif.")
+            db.execute("INSERT INTO vaults VALUES (?,0,?)", (user_id, self._seal(data)))
+            db.execute("UPDATE users SET password=? WHERE id=?", (hashed, user_id))
+            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    def change_vault(self, user_id: int, changes: dict, proof: str | None = None) -> None:
+        """Nouveau mot de passe (proof) ou nouvelle clé de récupération ; la clé du coffre ne change pas."""
+        hashed = _hasher.hash(proof) if proof else None
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM vaults WHERE user_id=?", (user_id,)).fetchone()
+            if not row:
+                raise StoreError("Ce compte n'a pas de coffre.")
+            db.execute("UPDATE vaults SET data=? WHERE user_id=?", (self._seal(self._unseal(row["data"]) | changes), user_id))
+            if hashed:
+                db.execute("UPDATE users SET password=? WHERE id=?", (hashed, user_id))
+                db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+    def complete_vault(self, user_id: int) -> None:
+        """Fin de la conversion : refusée s'il reste un contenu que le serveur saurait lire."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            blobs = [r[0] for r in db.execute(
+                "SELECT data FROM identities WHERE user_id=:u UNION ALL SELECT meta FROM files WHERE user_id=:u UNION ALL "
+                "SELECT i.name FROM images i JOIN identities p ON p.id=i.identity_id WHERE p.user_id=:u", {"u": user_id})]
+            if not all(self.is_vault(self._unseal(b)) for b in blobs):
+                raise StoreError("Conversion du coffre inachevée.")
+            db.execute("UPDATE vaults SET complete=1 WHERE user_id=?", (user_id,))
+
+    @staticmethod
+    def is_vault(value) -> bool:
+        return isinstance(value, dict) and set(value) == {"vault"}
+
     # --- Fichiers conservés ------------------------------------------------
     def list_files(self, user_id: int) -> list[dict]:
         with self._db() as db:
@@ -351,25 +417,37 @@ class Store:
             raise StoreError("Le disque du serveur est presque plein.")
         return files.Writer(self.files_dir, self._file_key)
 
-    def keep_file(self, user_id: int, name: str, media: str, writer: files.Writer) -> int:
-        """Enregistre un envoi terminé. En cas de refus, rien ne reste sur le disque."""
+    def keep_file(self, user_id: int, meta: dict, writer: files.Writer, replaces: int | None = None) -> int:
+        """Enregistre un envoi terminé. En cas de refus, rien ne reste sur le disque.
+
+        replaces : fichier du même compte dont celui-ci prend la place (conversion vers le coffre)."""
         path = writer.finish()
         try:
             with self._db() as db:
                 db.execute("BEGIN IMMEDIATE")
+                old, created = None, int(time.time())
+                if replaces is not None:
+                    old = db.execute("DELETE FROM files WHERE id=? AND user_id=? RETURNING disk_name, created_at",
+                                     (replaces, user_id)).fetchone()
+                    if not old:
+                        raise StoreError("Fichier introuvable.")
+                    created = old["created_at"]
                 used, count = db.execute("SELECT COALESCE(SUM(size), 0), COUNT(*) FROM files WHERE user_id=?",
                                          (user_id,)).fetchone()
-                if used + writer.size > self.quota:
+                if old is None and used + writer.size > self.quota:
                     raise StoreError(f"Espace personnel plein ({self.quota // 1048576} Mo) : supprimez des fichiers.")
                 if count >= 2000:
                     raise StoreError("2000 fichiers maximum.")
-                return db.execute(
+                file_id = db.execute(
                     "INSERT INTO files(user_id, disk_name, meta, size, created_at) VALUES (?,?,?,?,?)",
-                    (user_id, path.name, self._seal({"name": name, "type": media}), writer.size, int(time.time())),
+                    (user_id, path.name, self._seal(meta), writer.size, created),
                 ).lastrowid
         except BaseException:
             path.unlink(missing_ok=True)
             raise
+        if old:
+            (self.files_dir / old["disk_name"]).unlink(missing_ok=True)
+        return file_id
 
     def open_file(self, user_id: int, file_id: int):
         """(taille, contenu déchiffré au fil de l'eau) ou None."""
@@ -411,8 +489,12 @@ class Store:
                 "WHERE p.user_id=? ORDER BY i.id", (user_id,)).fetchall()
         return [{
             "id": r["id"], **self._unseal(r["data"]),
-            "images": [{"id": i["id"], "name": self._unseal(i["name"])} for i in images if i["identity_id"] == r["id"]],
+            "images": [{"id": i["id"], **self._image_name(i["name"])} for i in images if i["identity_id"] == r["id"]],
         } for r in rows]
+
+    def _image_name(self, blob: bytes) -> dict:
+        name = self._unseal(blob)
+        return name if self.is_vault(name) else {"name": name}
 
     def save_identity(self, user_id: int, data: dict, identity_id: int | None = None) -> int:
         with self._db() as db:
@@ -435,7 +517,7 @@ class Store:
             return db.execute("SELECT 1 FROM identities WHERE id=? AND user_id=?",
                               (identity_id, user_id)).fetchone() is not None
 
-    def add_image(self, user_id: int, identity_id: int, name: str, png: bytes) -> int:
+    def add_image(self, user_id: int, identity_id: int, name: str | dict, png: bytes) -> int:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM identities WHERE id=? AND user_id=?",
@@ -445,6 +527,14 @@ class Store:
                 raise StoreError("10 images maximum par identité.")
             return db.execute("INSERT INTO images(identity_id, name, data) VALUES (?,?,?)",
                               (identity_id, self._seal(name), self._fernet.encrypt(png))).lastrowid
+
+    def seal_image(self, user_id: int, image_id: int, name: dict, data: bytes) -> None:
+        """Remplace une image par sa version chiffrée dans le navigateur."""
+        with self._db() as db:
+            if not db.execute("UPDATE images SET name=?, data=? WHERE id=? AND identity_id IN "
+                              "(SELECT id FROM identities WHERE user_id=?)",
+                              (self._seal(name), self._fernet.encrypt(data), image_id, user_id)).rowcount:
+                raise StoreError("Image introuvable.")
 
     def get_image(self, user_id: int, image_id: int) -> bytes | None:
         with self._db() as db:

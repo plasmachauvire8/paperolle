@@ -8,6 +8,8 @@ import { editorView, forget, hasEdits, hasUnsaved } from "./editor.js";
 import { filesView } from "./files.js";
 import { isPdf, isPhoto } from "./pdf.js";
 import { privacyView, termsView } from "./privacy.js";
+import { close as closeVault, convert, login, ready, supported } from "./vault.js";
+import { offerView, recoverView, unlockView } from "./vaultview.js";
 
 const root = document.getElementById("app");
 export const TOOLS = {
@@ -17,7 +19,8 @@ export const TOOLS = {
 const PAGES = { home: ["Accueil", homeView], ...TOOLS, admin: ["Administration", adminView], files: ["Mes fichiers", filesView], identities: ["Identités", identitiesView], account: ["Compte", accountView], privacy: ["Confidentialité et mentions légales", privacyView], terms: ["Conditions d'utilisation", termsView] };
 
 // files : fichiers ouverts, un par onglet ; active : onglet affiché ; skipped : décochés dans les listes.
-export const state = { server: null, files: [], active: null, skipped: new Set(), results: [] };
+// offer : mot de passe tout juste saisi, le temps de proposer le coffre ; locked : coffre à ouvrir.
+export const state = { offer: null, locked: false, server: null, files: [], active: null, skipped: new Set(), results: [] };
 let cleanup = null;
 let owner = null; // compte à qui appartiennent les fichiers ouverts
 let expired = false; // session finie en cours de route : l'écran de connexion cache le travail ouvert
@@ -88,8 +91,12 @@ export function render() {
   const wanted = currentPage();
   const { user, guests, registration, legal } = state.server;
   const reading = ["privacy", "terms"].includes(wanted) && legal && !expired;
-  if (!user && !reading && (!guests || expired || Object.hasOwn(SIGN, wanted))) return root.replaceChildren(loginView());
+  if (!user && !reading && (!guests || expired || Object.hasOwn(SIGN, wanted) || wanted === "recover")) {
+    return root.replaceChildren(wanted === "recover" && !expired ? recoverView() : loginView());
+  }
   if (user?.must_change) return root.replaceChildren(firstPasswordView());
+  if (state.locked) return root.replaceChildren(unlockView());
+  if (user && !user.vault && state.offer) return root.replaceChildren(offerView());
   // Sans compte : les outils seulement.
   const allowed = user ? { privacy: legal, terms: legal, admin: user.admin, files: user.can_store || user.has_files }
     : { privacy: legal, terms: legal, admin: false, files: false, identities: false, account: false };
@@ -131,7 +138,9 @@ function loginView() {
       if (mode !== "login" && again.value !== password.value) return toast("Les deux mots de passe sont différents.", true);
       button.disabled = true;
       try {
-        await api("POST", mode, { username: username.value.trim(), password: password.value, ...(mode === "setup" ? { code: code.value } : second.value ? { code: second.value } : {}) });
+        if (mode === "login") await login(username.value.trim(), password.value, second.value);
+        else await api("POST", mode, { username: username.value.trim(), password: password.value, ...(mode === "setup" ? { code: code.value } : {}) });
+        state.offer = supported ? password.value : null;
         if (Object.hasOwn(SIGN, currentPage())) history.replaceState(null, "", "#home");
         await start();
       } catch (error) {
@@ -141,18 +150,19 @@ function loginView() {
     },
   },
     h("h1", h("img", { src: "icon.svg", alt: "", width: 32, height: 32 }), mode === "register" ? text : app),
-    mode === "register" && h("p.muted", "Gratuit, sans adresse e-mail. Le compte garde vos identités et signatures, chiffrées sur le serveur, et permet le remplissage par IA avec votre propre jeton."),
+    mode === "register" && h("p.muted", "Gratuit, sans adresse e-mail. Le compte garde vos identités et signatures, chiffrées, et permet le remplissage par IA avec votre propre jeton."),
     mode === "setup" && [h("p", "Première installation. Le code est affiché dans les journaux du serveur."), h("label.field", h("span", "Code d'installation"), code)],
     h("label.field", h("span", "Nom d'utilisateur"), username),
     h("label.field", h("span", mode === "login" ? "Mot de passe" : "Mot de passe (12 caractères minimum)"), password),
     mode === "login" && secondField,
     mode !== "login" && h("label.field", h("span", "Mot de passe, une seconde fois"), again),
-    mode === "register" && h("p.muted.small", "Notez bien ce mot de passe : aucun e-mail ne permet de le retrouver."),
+    mode === "register" && h("p.muted.small", "Notez bien ce mot de passe : aucun e-mail ne permet de le retrouver. Une clé de récupération vous sera proposée ensuite."),
     mode === "register" && legal && h("p.muted.small", "En créant un compte, vous acceptez les ", h("a", { href: "#terms" }, "conditions d'utilisation"), "."),
     button,
     h("p.links",
       !setup && registration && (mode === "login" ? h("a", { href: "#register" }, "Créer un compte") : h("a", { href: "#login" }, "J'ai déjà un compte")),
       guests && h("a", { href: "#home", onclick: asGuest }, "Continuer sans compte"),
+      mode === "login" && !expired && h("a", { href: "#recover" }, "Mot de passe perdu"),
       legal && !expired && h("a", { href: "#privacy" }, "Confidentialité"),
       legal && !expired && h("a", { href: "#terms" }, "Conditions"))));
 }
@@ -165,7 +175,10 @@ function firstPasswordView() {
     e.preventDefault();
     try { await action(); await start(); } catch (error) { toast(error.message, true); }
   };
-  return h("div.login", h("form", { onsubmit: attempt(() => api("POST", "password", { current: old.value, password: fresh.value })) },
+  return h("div.login", h("form", { onsubmit: attempt(async () => {
+    await api("POST", "password", { current: old.value, password: fresh.value });
+    state.offer = supported ? fresh.value : null;
+  }) },
     h("h1", "Choisissez votre mot de passe"),
     h("p", `Bienvenue ${state.server.user.username}. Votre mot de passe actuel est provisoire.`),
     h("label.field", h("span", "Mot de passe provisoire"), old),
@@ -183,10 +196,17 @@ export async function start() {
     Object.assign(state, { files: [], active: null, skipped: new Set(), results: [] });
   }
   if (user) { owner = user.id; expired = false; }
+  if (!user || user.vault) state.offer = null;
+  if (!user) await closeVault();
+  state.locked = Boolean(user?.vault) && !(await ready(user.id));
   render();
+  // Activation interrompue : la conversion reprend où elle en était.
+  if (user?.vault && !user.vault_complete && !state.locked) {
+    await convert(user).then(render, (e) => toast(`Conversion du coffre à reprendre : ${e.message}`, true));
+  }
 }
 
-session.onExpired = () => { if (state.server?.user) { state.server.user = null; expired = true; render(); } };
+session.onExpired = () => { if (state.server?.user) { state.server.user = null; expired = true; state.locked = false; closeVault(); render(); } };
 
 window.addEventListener("hashchange", render);
 window.addEventListener("beforeunload", (e) => { if (hasEdits()) e.preventDefault(); });

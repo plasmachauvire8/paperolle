@@ -206,3 +206,6 @@ figure .icon { position: absolute; top: -.6rem; right: -.6rem; min-width: 0; pad
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .qr { display: block; width: 13rem; border-radius: 8px; }
 .codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .4rem; }
+.login.wide > section { width: min(38rem, 100%); padding: 1.5rem 2rem; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.recovery code { overflow-wrap: anywhere; }
+.login.wide form { width: auto; padding: 0; border: 0; background: none; }
