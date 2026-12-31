@@ -15,7 +15,9 @@ export function privacyView(main) {
       host && `Hébergeur : ${host}`)],
 
     h("h2", "Vos documents"),
-    h("p", "Un document envoyé à un outil sert seulement à produire le résultat demandé. Lui et son résultat sont supprimés du serveur dès l'envoi du résultat. Ils ne sont ni lus, ni analysés à d'autres fins, ni transmis."),
+    h("p", "« Modifier », « Assembler », « Découper » et la conversion de photos JPEG, PNG ou WebP travaillent dans votre navigateur : le document, le texte et les signatures que vous y ajoutez ne sont pas envoyés."),
+    h("p", "Passent par le serveur : « Compresser », la conversion des autres formats (Word, Excel, e-mails, HEIC, TIFF…), y compris au sein d'un assemblage, et les pages que vous faites analyser par IA. Si votre navigateur n'arrive pas à traiter un PDF, l'envoi vous est proposé et rien ne part sans votre accord."),
+    h("p", "Un document envoyé sert seulement à produire le résultat demandé. Lui et son résultat sont supprimés du serveur dès l'envoi du résultat. Ils ne sont ni lus, ni analysés à d'autres fins, ni transmis."),
     h("p", "Exception : un compte autorisé par l'administrateur peut choisir de conserver des fichiers. Ils sont alors chiffrés, dans son navigateur s'il a activé le coffre, et restent jusqu'à leur suppression."),
     h("p", "Voir aussi les ", h("a", { href: "#terms" }, "conditions d'utilisation"), "."),
 
@@ -31,13 +33,13 @@ export function privacyView(main) {
     list(secure && "Échanges avec le serveur : chiffrés (HTTPS).",
       "Coffre, facultatif, proposé à la connexion : votre navigateur chiffre identités, signatures et fichiers conservés avant l'envoi (AES-256). La clé est protégée par votre mot de passe et par votre clé de récupération ; une fois le coffre activé, le serveur ne reçoit aucune des trois. Un mot de passe faible affaiblit cette protection.",
       "Sans coffre : ces mêmes données sont chiffrées par le serveur, qui en détient la clé.",
-      "Ce que le coffre ne couvre pas : le jeton du moteur IA, chiffré par le serveur qui s'en sert ; les documents confiés à un outil, avec le texte et les signatures que vous y insérez, lus par le serveur le temps du traitement ; un serveur piraté, qui pourrait vous envoyer une page modifiée.",
+      "Ce que le coffre ne couvre pas : le jeton du moteur IA, chiffré par le serveur qui s'en sert ; les documents que vous envoyez au serveur (voir « Vos documents »), lus le temps du traitement ; un serveur piraté, qui pourrait vous envoyer une page modifiée.",
       "Ce qui a été enregistré avant l'activation du coffre peut subsister, sous son ancienne forme, dans les sauvegardes du serveur jusqu'à leur remplacement.",
       "Nom d'utilisateur, dates, nombre d'identités et d'images, taille des fichiers conservés et droits du compte : visibles de l'administrateur.",
       "Mot de passe : empreinte Argon2, jamais le mot de passe lui-même. Avec le coffre, il ne quitte plus votre navigateur. Les essais de connexion sont limités.",
       "Double authentification facultative, dans « Compte ». Son secret est chiffré, les codes de secours sont gardés sous forme d'empreintes.",
       "Session : jeton aléatoire, inaccessible aux scripts de la page. Changer de mot de passe ferme les autres sessions.",
-      "Documents envoyés à un outil : traités en clair dans un espace temporaire, par un service séparé des comptes."),
+      "Documents envoyés au serveur : traités en clair dans un espace temporaire, par un service séparé des comptes."),
     h("p", "Aucun système n'est infaillible. En cas de violation de données présentant un risque, la CNIL est prévenue dans les 72 heures et l'information est publiée sur ce site, puisqu'aucune adresse e-mail n'est demandée.",
       contact && " Pour signaler une faille ou un accès suspect, écrivez au contact ci-dessus."),
 

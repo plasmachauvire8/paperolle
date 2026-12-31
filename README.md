@@ -92,7 +92,10 @@ OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du ré
 
 ## Sécurité et confidentialité
 
-- Les documents traités sont supprimés dès le résultat envoyé. Seul un compte autorisé peut en conserver, par un choix
+- « Modifier », « Assembler », « Découper » et la conversion de photos se font dans le navigateur : rien n'est envoyé. Une
+  page retirée disparaît vraiment du fichier. Le serveur ne sert qu'à compresser, à convertir les autres formats et, avec
+  l'accord de la personne, à traiter un PDF que le navigateur ne sait pas lire. Ces documents y sont supprimés dès le
+  résultat envoyé. Seul un compte autorisé peut en conserver, par un choix
   explicite, dans « Mes fichiers » : ils sont chiffrés sur le disque (AES-256-GCM), dans la limite de
   `STORAGE_QUOTA_MB` par compte.
 - Les fichiers sont traités dans un conteneur sans réseau, sans accès aux comptes ni aux identités, chaque tâche dans
@@ -102,7 +105,7 @@ OpenRouter ou adresse personnalisée) et saisit son jeton. Pour un moteur du ré
 - **Coffre**, facultatif, proposé à la connexion : le navigateur chiffre identités, signatures et fichiers conservés avant
   l'envoi. Mot de passe → PBKDF2 (un million de tours) → une preuve, seule envoyée au serveur, et un verrou qui protège la
   clé du coffre. Une clé de récupération la protège aussi ; les deux perdus, les données le sont. L'administrateur ne peut
-  pas réinitialiser le mot de passe d'un tel compte. Non couverts : le jeton IA, les documents pendant leur traitement, un
+  pas réinitialiser le mot de passe d'un tel compte. Non couverts : le jeton IA, les documents envoyés au serveur, un
   serveur piraté qui enverrait une page modifiée. HTTPS nécessaire.
 - Mots de passe hachés avec Argon2, mots de passe devinables refusés, double authentification
   facultative (application d'authentification et codes de secours), essais de connexion limités, inscriptions et accès sans compte fermés par défaut.
@@ -124,12 +127,13 @@ COOKIE_SECURE=false .venv/bin/uvicorn paperolle.main:create_app --factory --relo
 ```
 
 Sans `WORKER_SOCKET`, les fichiers sont traités sans isolation réseau : à réserver au développement. Les conversions
-bureautiques demandent LibreOffice ; leurs tests sont ignorés s'il est absent.
+bureautiques demandent LibreOffice, les tests des outils du navigateur Node.js ; ils sont ignorés s'il est absent.
 
 | Fichier | Rôle |
 |---|---|
 | `paperolle/main.py` | API web, sessions, protections |
 | `paperolle/store.py` | Base SQLite, chiffrement |
+| `paperolle/static/local.js` | PDF traités dans le navigateur ; même rendu que `jobs.py`, à changer ensemble |
 | `paperolle/static/vault.js` | Coffre : chiffrement dans le navigateur |
 | `paperolle/totp.py` | Double authentification |
 | `paperolle/files.py` | Chiffrement des fichiers conservés |

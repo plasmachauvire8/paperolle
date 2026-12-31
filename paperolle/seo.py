@@ -37,7 +37,7 @@ def _base(settings: Settings) -> str:
 
 def _description(settings: Settings) -> str:
     return ("Convertissez, assemblez, découpez, compressez et modifiez vos PDF en ligne. Gratuit, sans compte ni "
-            "publicité : vos documents sont supprimés dès le résultat envoyé.")
+            "publicité : l'essentiel se fait dans votre navigateur, sans envoyer vos documents.")
 
 
 def _questions(settings: Settings) -> list[tuple[str, str]]:
@@ -46,8 +46,9 @@ def _questions(settings: Settings) -> list[tuple[str, str]]:
         ("Faut-il créer un compte ?", "Non, les cinq outils fonctionnent sans compte."
          + (" Un compte gratuit, sans adresse e-mail, sert à garder ses coordonnées et ses signatures, et à utiliser le "
             "remplissage par IA avec son propre jeton." if settings.allow_registration else "")),
-        ("Que deviennent mes documents ?", "Ils servent seulement à produire le résultat demandé, puis sont supprimés du "
-         "serveur dès son envoi. Seul un compte autorisé par l'administrateur peut choisir d'en conserver, chiffrés."),
+        ("Que deviennent mes documents ?", "Modifier, assembler et découper des PDF et des photos se fait dans votre "
+         "navigateur : rien n'est envoyé. La conversion d'autres formats et la compression passent par le serveur, qui "
+         "supprime le document dès le résultat envoyé. Seul un compte autorisé par l'administrateur peut choisir d'en conserver, chiffrés."),
         ("Quelle est la taille maximale ?", f"{limit} Mo par envoi sans compte"
          + (f", {settings.max_upload_mb} Mo avec un compte." if settings.allow_registration else ".")),
         ("La signature a-t-elle une valeur certifiée ?", "Non. La signature insérée est une image, pas une signature "

@@ -1,7 +1,9 @@
 // Convertir, assembler, découper, compresser.
 import { actionButton, choice, download, field, fill, h, runTool, size, toast } from "./ui.js";
 import { fitUpload } from "./shrink.js";
-import { drawPage, isImage, isPdf, lazy, openPdf } from "./pdf.js";
+import { imageToPdf, merge, orServer, split, stem } from "./local.js";
+import { zip } from "./zip.js";
+import { drawPage, isImage, isPdf, isPhoto, lazy, openPdf } from "./pdf.js";
 import { addFiles, closeFiles, go, render, replaceFile, state } from "./app.js";
 import { keepButton } from "./files.js";
 
@@ -54,6 +56,41 @@ async function send(op, files, params, say) {
   return runTool(op, await fitUpload(files, state.server.max_upload_mb, say), params, progress(say));
 }
 
+/** Convertit : les photos ici, les autres formats sur le serveur. */
+async function convert(files, say) {
+  const mode = options.pageMode;
+  const photos = files.filter(isPhoto);
+  const others = files.filter((file) => !isPhoto(file));
+  const done = [];
+  for (const [i, file] of photos.entries()) {
+    say(`Conversion ${i + 1}/${photos.length}…`);
+    done.push(await imageToPdf(file, mode));
+  }
+  const results = done.length > 1 ? [{ file: await zip(done, "images.zip") }] : done.map((file) => ({ file }));
+  if (others.length) results.push(await send("convert", others, { page_mode: mode }, say));
+  return results;
+}
+
+/** Assemble ici. Seuls les fichiers que le navigateur ne sait pas lire passent par le serveur, un par un. */
+async function assemble(files, name, say) {
+  const turns = files.map((file) => rotations.get(file) || 0);
+  const parts = [];
+  for (const [i, file] of files.entries()) {
+    const readable = isPdf(file) || isPhoto(file);
+    const part = readable ? file : (await send("convert", [file], { page_mode: options.pageMode }, say)).file;
+    parts.push({ file: part, turn: turns[i], pdf: isPdf(part) });
+  }
+  return orServer(async () => ({ file: await merge(parts, name, options.pageMode, say) }), () => send("merge", files, {
+    name, page_mode: options.pageMode, rotations: turns.map((turn) => ((turn % 360) + 360) % 360),
+  }, say));
+}
+
+const remote = (files) => files.filter((file) => !isPdf(file) && !isPhoto(file)).length;
+/** Dit ce qui part au serveur, et ce qui reste ici. */
+const notice = (count) => h("p.muted.small", count
+  ? `${count} fichier${count > 1 ? "s passent" : " passe"} par le serveur pour être converti${count > 1 ? "s" : ""}, puis en ${count > 1 ? "sont supprimés" : "est supprimé"}. Le reste est traité dans votre navigateur.`
+  : "Traité dans votre navigateur : rien n'est envoyé.");
+
 const remove = (file) => closeFiles([file]);
 const chosen = (files) => files.filter((f) => !state.skipped.has(f));
 
@@ -66,7 +103,7 @@ const tick = (file) => h("input", {
 export function offerConversion(main, file) {
   fill(main, h("p.notice", `« ${file.name} » n'est pas un PDF.`), h("div.actions",
     actionButton("Le convertir en PDF", async (say) => {
-      const { file: pdf } = await send("convert", [file], { page_mode: options.pageMode }, say);
+      const [{ file: pdf }] = await convert([file], say);
       replaceFile(file, pdf);
     })));
 }
@@ -90,8 +127,8 @@ export function convertView(main) {
     dropZone("Images, Word, Excel, PowerPoint, LibreOffice, HTML, Markdown, e-mails, texte…"),
     !files.length ? "" : [fileRows(files), pageMode(), h("div.actions",
       actionButton(picked.length > 1 ? `Convertir ${picked.length} fichiers` : "Convertir", async (say) =>
-        deliver(await send("convert", some(picked), { page_mode: options.pageMode }, say))),
-      picked.length > 1 && h("button", { onclick: () => go("merge") }, "Plutôt un seul PDF"), clearButton())],
+        (await convert(some(picked), say)).forEach((result) => deliver(result))),
+      picked.length > 1 && h("button", { onclick: () => go("merge") }, "Plutôt un seul PDF"), clearButton()), picked.length > 0 && notice(picked.filter((f) => !isPhoto(f)).length)],
     results() || "");
 }
 
@@ -135,10 +172,8 @@ export function mergeView(main) {
   fill(main, h("h1", "Assembler en un seul PDF"), dropZone("Images, PDF et documents, mélangés si besoin"),
     !files.length ? "" : [h("p.muted", "Glissez les vignettes pour changer l'ordre."), grid,
       h("div.columns", field("Nom du PDF", name), pageMode()),
-      h("div.actions", actionButton("Assembler", async (say) => deliver(await send("merge", some(chosen(files)), {
-        name: `${name.value.trim() || "assemblage"}.pdf`, page_mode: options.pageMode,
-        rotations: chosen(files).map((f) => ((rotations.get(f) || 0) % 360 + 360) % 360),
-      }, say))), clearButton())],
+      h("div.actions", actionButton("Assembler", async (say) => deliver(await assemble(some(chosen(files)),
+        `${stem(`${name.value.trim() || "assemblage"}.pdf`)}.pdf`, say))), clearButton()), notice(remote(chosen(files)))],
     results() || "");
 }
 
@@ -216,8 +251,10 @@ export function splitView(main) {
 
   fill(main, ...[choice("split-mode", { ranges: "Par plages", extract: "Extraire des pages", every: "Toutes les N pages" }, options.split,
       (v) => { options.split = v; draw(); }), settings,
-    h("div.actions", actionButton("Découper", async (say) => deliver(await runTool("split", [file],
-      { mode: options.split, ranges: options.ranges, every: options.every }, progress(say))))),
+    h("div.actions", actionButton("Découper", async (say) => {
+      const params = { mode: options.split, ranges: options.ranges, every: options.every };
+      deliver(await orServer(async () => ({ file: await split(file, params, say) }), () => runTool("split", [file], params, progress(say))));
+    })), notice(0),
     grid, results() || ""]);
   draw();
 
@@ -252,5 +289,5 @@ export function compressView(main) {
         deliver(result, after < before
           ? `${size(before)} → ${size(after)} (−${Math.round((1 - after / before) * 100)} %)`
           : "Déjà optimisé, fichier inchangé");
-      }), clearButton())], results() || "");
+      }), clearButton()), h("p.muted.small", "Les PDF passent par le serveur, qui les supprime dès le résultat envoyé.")], results() || "");
 }

@@ -11,6 +11,7 @@ import { dropZone, offerConversion } from "./tools.js";
 import { drawInitials, initialsOf, valueFor } from "./identity.js";
 import { findZones } from "./vision.js";
 import { imageBlob, listIdentities, picture } from "./vault.js";
+import { edit, orServer } from "./local.js";
 
 const FONTS = { sans: "Sans", bold: "Sans gras", serif: "Serif", mono: "Machine à écrire", hand: "Manuscrit" };
 const documents = new WeakMap(); // fichier → modifications en cours
@@ -691,8 +692,10 @@ function mount(main, doc, signal) {
       index: p.index, rotate: p.rotate,
       items: p.items.filter((i) => i.type !== "zone" || i.checked).map((i) => (i.checked ? markOf(i) : i)).map(({ zone, auto, ...i }) => (i.type === "image" ? { ...i, file: used.indexOf(i.asset) + 1 } : i)),
     }));
-    const { file } = await runTool("edit", [doc.file, ...used.map((a) => assets[a].blob)], { pages },
-      (p) => say(p < 1 ? `Envoi ${Math.round(p * 100)} %` : "Traitement…"));
+    const images = used.map((a) => assets[a].blob);
+    say("Traitement…");
+    const file = await orServer(() => edit(doc.file, pages, images), async () => (await runTool("edit", [doc.file, ...images], { pages },
+      (p) => say(p < 1 ? `Envoi ${Math.round(p * 100)} %` : "Traitement…"))).file);
     if (store) await keep(file); else download(file);
     setDirty(false);
     state.results.unshift({ file, note: "" });
